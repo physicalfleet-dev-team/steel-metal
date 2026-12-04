@@ -564,8 +564,10 @@ steel_status steel_sim_set_body_inertia(steel_sim* sim, int32_t world, uint32_t 
  * joint frames and COM follow, STEEL_BUFFER_BODY_ROTATION then reports the new frame, and the link
  * may carry a sphere, a capsule turned about its axis or no shape (UNSUPPORTED otherwise, and with
  * loop closures). world = -1 edits every replica. Keeps live state (joint_q, joint_qd; a free root's
- * linear velocity is its COM's) and time; clears the edited worlds' contact warm starts. The colored
- * solver accepts a tensor with the link's current principal axes and keeps the COM. */
+ * linear velocity is its COM's) and time; clears the edited worlds' contact warm starts. With
+ * update_mass_matrix_interval > 1 the serial solver refreshes every world's mass factor at the next
+ * step, so untouched worlds can step slightly differently. The colored solver refreshes only the
+ * edited worlds, accepts a tensor with the link's current principal axes and keeps the COM. */
 steel_status steel_sim_set_body_mass_properties(steel_sim* sim, int32_t world, uint32_t link, const float* mass,
                                                 const float com[3], const float inertia[9]);
 steel_status steel_sim_set_gravity_at_world(steel_sim* sim, uint32_t world, const float gravity_xyz[3]);

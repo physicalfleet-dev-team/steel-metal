@@ -570,7 +570,10 @@ class Sim:
         body frame: when they change, its joint frames and COM follow and ``body_rotation`` then
         reports the new frame. ``set_body_inertia`` instead sets moments along the current axes.
         With no world index every replica receives the change. Joint state, controls and time
-        persist; contact warm starts of the edited worlds are cleared.
+        persist; contact warm starts of the edited worlds are cleared. With
+        ``update_mass_matrix_interval`` > 1 the serial solver refreshes the mass factor of every
+        world at the next step, so untouched worlds can step slightly differently than without
+        the edit; the colored solver refreshes only the edited worlds.
         """
         self._check_open()
         if not isinstance(link, (int, np.integer)) or not 0 <= link < self.links_per_world:
@@ -970,8 +973,9 @@ class Sim:
         source is ignored; controls and reset templates are not copied. After
         per-world model edits (e.g. ``set_body_mass_properties``), a target whose
         mass properties differ from the source's refreshes its mass factor at the
-        next step, and one whose link frames differ starts with cleared contact
-        history; ``restore`` does the same against the snapshot's worlds."""
+        next step (with ``update_mass_matrix_interval`` > 1, every world does),
+        and one whose link frames differ starts with cleared contact history;
+        ``restore`` does the same against the snapshot's worlds."""
         self._check_open()
         indices = self._indices(targets)
         if not 0 <= int(source) < self.worlds:
