@@ -8,9 +8,9 @@ import XCTest
 final class SteelShaderLanguageTests: XCTestCase {
     /// A host linked against an older SDK (python.org's Python: macOS 12.1) gets an older default
     /// shader language, Metal 2.4, where `nextafter` (used by the serial contact kernels and the
-    /// collision manifold writer) does not exist. The solver's libraries compile with at least
-    /// Metal 3.1 whatever the default.
-    func testLibrariesCompileWithAtLeastMetal31() throws {
+    /// collision manifold writer) does not exist; one linked against a newer SDK gets a newer
+    /// language. The solver's libraries compile with exactly Metal 3.1 whatever the default.
+    func testLibrariesCompileWithMetal31() throws {
         let device = try XCTUnwrap(MTLCreateSystemDefaultDevice())
         let source = """
             #include <metal_stdlib>
@@ -29,8 +29,9 @@ final class SteelShaderLanguageTests: XCTestCase {
         if #available(macOS 15.0, iOS 18.0, *) {
             let newer = MTLCompileOptions()
             newer.languageVersion = .version3_2
-            newer.requireMetal31()
-            XCTAssertEqual(newer.languageVersion, .version3_2)
+            XCTAssertNotNil(try SteelShaderResources.library(device: device, source: source, options: newer)
+                .makeFunction(name: "step_up"))
+            XCTAssertEqual(newer.languageVersion, .version3_1)
         }
     }
 }
