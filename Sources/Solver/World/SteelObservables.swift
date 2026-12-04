@@ -145,7 +145,8 @@ extension SteelMetalSolver {
     /// Newton) and the solved contact impulses / dt on the body's subtree; drives, limits and
     /// other joint-space rows enter through the acceleration. Only a run's last substep computes
     /// it (every substep while sleeping is enabled). Sleeping articulations keep their last
-    /// values. Empty unless `.bodyParentForce` was selected at construction.
+    /// values. State uploads and history resets zero the affected worlds. Empty unless
+    /// `.bodyParentForce` was selected at construction.
     public func bodyParentForces() -> [SteelSpatialForce] {
         guard let bBodyParentForce else { return [] }
         let values = bBodyParentForce.contents().assumingMemoryBound(to: Float.self)
@@ -157,6 +158,17 @@ extension SteelMetalSolver {
 
     /// The shared buffer behind `bodyParentForces()`: six floats per body, force then torque.
     public var bodyParentForceBuffer: MTLBuffer? { bBodyParentForce }
+
+    /// Zero the published `body_parent_f` of `worlds` (host writes; call between runs).
+    func clearBodyParentForces(worlds: some Sequence<Int>) {
+        guard let bBodyParentForce else { return }
+        let cleared = Set(worlds)
+        guard !cleared.isEmpty else { return }
+        let values = bBodyParentForce.contents().assumingMemoryBound(to: Float.self)
+        for body in 0..<model.bodyCount where cleared.contains(Int(model.bodyWorld[body])) {
+            (values + 6 * body).update(repeating: 0, count: 6)
+        }
+    }
 
     func invalidateObservations(worlds: some Sequence<Int>) {
         guard let bObservationTime else { return }
@@ -199,7 +211,8 @@ extension SteelResidentSolver {
     }
 
     /// Stable shared view of `bodyParentForces()`, written by the last substep of each run and by
-    /// each substep an `afterStep` callback follows; nil unless requested.
+    /// each substep an `afterStep` callback follows; nil unless requested. Resets and state writes
+    /// zero the affected worlds, and `branch` and `restore` copy it with the rest of the state.
     /// Observe the ownership rules for outputs.
     public var bodyParentForceBuffer: MTLBuffer? { solver.bodyParentForceBuffer }
 }

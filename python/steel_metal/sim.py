@@ -1033,7 +1033,8 @@ class Sim:
         world axes. It is the inverse dynamics of the solved motion less gravity, ``body_wrench``
         (except on kinematic links, as in Newton) and the solved contact forces on the link's
         subtree; drives, limits and joint torques act through the motion. A sleeping link keeps its
-        last value. Request it with
+        last value. ``reset``, ``reset_history`` and ``set_state`` zero the affected worlds;
+        ``branch`` and ``restore`` copy it with the rest of the state. Request it with
         ``observables="body_parent_f"`` (serial solver, ``preset="newton"``).
         """
         self._check_open()

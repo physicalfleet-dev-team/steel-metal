@@ -1621,6 +1621,7 @@ public final class SteelMetalSolver {
         state.preconditionLayout(for: model)
         invalidateMassMatrix()
         invalidateObservations(worlds: 0..<model.worldCount)
+        clearBodyParentForces(worlds: 0..<model.worldCount)
         if resetSolverHistory { resetHistory() }
         func copy(
             _ data: [Float], to buffer: MTLBuffer,
@@ -1649,6 +1650,7 @@ public final class SteelMetalSolver {
     /// without recompiling the model or reallocating Metal resources.
     public func resetHistory() {
         invalidateObservations(worlds: 0..<model.worldCount)
+        clearBodyParentForces(worlds: 0..<model.worldCount)
         linkedFlow?.reset()
         invalidateMassMatrix()
         for buffer in [

@@ -29,8 +29,10 @@
  *   state), steel_sim_branch and steel_sim_restore, and are stable otherwise.
  *   The body poses are always the forward kinematics of JOINT_Q. Do not write
  *   outputs directly: the state functions validate, clear history and
- *   refresh poses. The BODY_PARENT_F observable is written only by
- *   steel_sim_step.
+ *   refresh poses. The BODY_PARENT_F observable is written by steel_sim_step;
+ *   steel_sim_branch and steel_sim_restore copy it with the state, and the
+ *   other state functions above (and steel_sim_reset_history) zero it for the
+ *   worlds they change.
  * - Inputs (TARGET_POS, TARGET_VEL, JOINT_TORQUE) are read by steel_sim_step on
  *   the GPU. The caller may write them at any time while no call is executing;
  *   the sim never writes them, except when copying a bound device input into
@@ -491,7 +493,8 @@ enum {
        dynamics of the solved motion less gravity, BODY_WRENCH (except on
        kinematic links, as in Newton) and the solved contact forces on the
        link's subtree; drives, limits and joint torques act through the
-       motion. A sleeping link keeps its last value. */
+       motion. A sleeping link keeps its last value. Resets and state writes
+       zero it; branch and restore copy it with the state. */
     STEEL_BUFFER_BODY_PARENT_F = 8,
     STEEL_BUFFER_COUNT = 9
 };

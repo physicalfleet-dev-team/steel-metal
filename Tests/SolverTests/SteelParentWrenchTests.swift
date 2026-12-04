@@ -273,6 +273,75 @@ final class SteelParentWrenchTests: XCTestCase {
         XCTAssertGreaterThan(simd_length(results[0].1[0].force), 1)
     }
 
+    func testResidentStateOperationsKeepTheReadingWithItsWorld() throws {
+        // Three one-rod pendulums: hanging, horizontal and in between.
+        var model = SteelModel(articulations: [rods(1)], worlds: 3, gravity: F3(0, 0, -g))
+        model.groundEnabled = false
+        var initial = SteelState(model: model)
+        initial.q = [.pi / 2, 0, .pi / 4]
+        let resident = try SteelResidentSolver(model: model, initialState: initial, options: options)
+        // One view held throughout, read before any further step.
+        let view = try XCTUnwrap(resident.bodyParentForceBuffer)
+        func reading(_ world: Int) -> [Float] {
+            Array(UnsafeBufferPointer(start: view.contents().assumingMemoryBound(to: Float.self) + 6 * world, count: 6))
+        }
+        let zero = [Float](repeating: 0, count: 6)
+        try resident.run(steps: 2, dt: dt)
+        let stepped = (0..<3).map(reading)
+        XCTAssertEqual(stepped[0][2], mass * g, accuracy: 1e-3)  // hanging still: its weight
+        XCTAssertNotEqual(stepped[1], stepped[0])
+        XCTAssertNotEqual(stepped[2], stepped[1])
+
+        // A branch target reads its source's wrench; the other worlds keep theirs.
+        try resident.branch(from: 0, to: [1])
+        XCTAssertEqual(reading(1), stepped[0])
+        XCTAssertEqual(reading(0), stepped[0])
+        XCTAssertEqual(reading(2), stepped[2])
+        let snapshot = try resident.snapshot(worlds: [2])
+
+        // A masked reset zeroes the selected world only.
+        try resident.reset(worldMask: [false, true, false])
+        XCTAssertEqual(reading(1), zero)
+        XCTAssertEqual(reading(0), stepped[0])
+        XCTAssertEqual(reading(2), stepped[2])
+
+        // A restore brings back the wrench captured with the state.
+        try resident.restore(snapshot, worlds: [1])
+        XCTAssertEqual(reading(1), stepped[2])
+        XCTAssertEqual(reading(0), stepped[0])
+
+        // History resets and state writes zero their worlds too.
+        try resident.resetHistory(worldMask: [false, false, true])
+        XCTAssertEqual(reading(2), zero)
+        XCTAssertEqual(reading(1), stepped[2])
+        try resident.writeState(worlds: [1], coordinates: .host([0.3]), velocities: nil)
+        XCTAssertEqual(reading(1), zero)
+        XCTAssertEqual(reading(0), stepped[0])
+
+        // A branched world steps exactly as its source.
+        try resident.branch(from: 0, to: [2])
+        try resident.run(steps: 1, dt: dt)
+        XCTAssertEqual(reading(2), reading(0))
+        XCTAssertNotEqual(reading(1), zero)
+    }
+
+    func testStateUploadsAndHistoryResetsZeroTheReading() throws {
+        var model = SteelModel(articulations: [rods(1)], worlds: 2, gravity: F3(0, 0, -g))
+        model.groundEnabled = false
+        let solver = try SteelMetalSolver(model: model, options: options)
+        var state = SteelState(model: model)
+        state.q = [.pi / 2, 0]
+        solver.upload(state)
+        try solver.run(steps: 2, dt: dt)
+        let stepped = solver.bodyParentForces()
+        XCTAssertNotEqual(stepped[0], SteelSpatialForce())
+        try solver.resetHistory(worldMask: [false, true])
+        XCTAssertEqual(solver.bodyParentForces(), [stepped[0], SteelSpatialForce()])
+        try solver.run(steps: 1, dt: dt)
+        solver.upload(state)
+        XCTAssertEqual(solver.bodyParentForces(), [SteelSpatialForce(), SteelSpatialForce()])
+    }
+
     func testUnsupportedConfigurationsAreRejected() throws {
         func rejects(_ build: @autoclosure () throws -> Any, _ what: String) {
             XCTAssertThrowsError(try build(), what) { error in

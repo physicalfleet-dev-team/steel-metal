@@ -61,6 +61,36 @@ def test_requesting_the_wrench_leaves_the_motion_unchanged():
     np.testing.assert_array_equal(finals[0][1], finals[1][1])
 
 
+def test_state_operations_keep_each_reading_with_its_world():
+    # Three one-link pendulums: hanging, horizontal and in between.
+    with _sim(sm.pendulum_chain(1), worlds=3) as sim:
+        sim.set_state(np.array([[math.pi / 2], [0.0], [math.pi / 4]], np.float32))
+        sim.step(2)
+        view = sim.body_parent_f.numpy()  # held throughout, read before any further step
+        stepped = view.copy()
+        assert stepped[0, 0, 2] == pytest.approx(G, abs=1e-3)
+        assert not np.array_equal(stepped[0], stepped[1]) and not np.array_equal(stepped[1], stepped[2])
+
+        sim.branch(0, [1])
+        np.testing.assert_array_equal(view, stepped[[0, 0, 2]])
+        snap = sim.snapshot([2])
+        sim.reset(np.array([False, True, False]))
+        np.testing.assert_array_equal(view, [stepped[0], np.zeros_like(stepped[0]), stepped[2]])
+        sim.restore(snap, [1])
+        np.testing.assert_array_equal(view, stepped[[0, 2, 2]])
+        sim.reset_history(np.array([False, False, True]))
+        np.testing.assert_array_equal(view[2], 0)
+        np.testing.assert_array_equal(view[:2], stepped[[0, 2]])
+        sim.set_state(np.array([[0.3]], np.float32), worlds=[1])
+        np.testing.assert_array_equal(view[1], 0)
+        np.testing.assert_array_equal(view[0], stepped[0])
+
+        sim.branch(0, [2])
+        sim.step(1)
+        np.testing.assert_array_equal(view[2], view[0])
+        assert np.any(view[1] != 0)
+
+
 def test_body_parent_f_needs_a_request_and_the_serial_newton_solver():
     chain = sm.pendulum_chain(2)
     with _sim(chain, observables=()) as sim, pytest.raises(sm.InvalidArgumentError):
