@@ -83,7 +83,7 @@ extern "C" {
 #endif
 
 /* Version 1: unified C ABI for Steel Metal. */
-#define STEEL_ABI_VERSION 1u
+#define STEEL_ABI_VERSION 2u
 
 typedef int32_t steel_status;
 enum {
@@ -407,6 +407,9 @@ typedef struct steel_sim_desc {
     float body_pair_cell_size;           /* NaN inherits; positive cell width in metres */
     float speculative_contact_gap_max;   /* NaN inherits; nonnegative prediction distance in metres */
     uint32_t observables;                /* STEEL_OBSERVE_* mask, default zero */
+    /* Serial pipeline manifold budget across all worlds. Zero selects automatic sizing.
+       Exceeding the aggregate budget fails the batch. The per-world solver limit is independent. */
+    uint32_t collision_pair_budget;
 } steel_sim_desc;
 
 /* Defaults: 1 world, dt 1/240, serial solve mode, auto contact response, default options,

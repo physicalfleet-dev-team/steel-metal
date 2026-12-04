@@ -26,6 +26,7 @@ Use `sim.joint_names` and `sim.joint("elbow")` for named views. `sim.set_targets
 - `set_gravity`, `set_body_inertia`, `update_joint_dof` and `update_shape_material` change supported parameters between steps. The optional `world` argument selects a replica. [Newton parity and edit limits](NewtonFeatureParity.md)
 - Request `observables="contact_f"` to read contact forces, `"body_awake"` to read sleeping state or `"body_parent_f"` to read joint reaction wrenches. A tuple requests several. `body_parent_f` is the inverse dynamics of the solved motion less gravity, `body_wrench` (except on kinematic links, as in Newton) and the contact forces on the link's subtree, so drives, limits and joint torques act through the motion. It requires the serial solver with Newton's semi-implicit Euler integrator (`preset="newton"`, or `"scene"` for a Newton scene folder) and a model without loop closures, and adds no work unless requested. [Newton feature parity](NewtonFeatureParity.md)
 - The default failure policy raises on a failed step. For serial batches, `on_failure="isolate"` leaves failed worlds flagged in `sim.failed`, and `"reset"` restores them. [Collision](Collision.md)
+- For serial batches using the GPU collision pipeline (`contacts="pipeline"`, or `contacts="auto"` when meshes or convex hulls select it), `collision_pair_budget` caps the aggregate manifold and export buffers across all worlds independently of `max_contact_pairs_per_world`. Exceeding it raises `CapacityError`.
 
 ## Serial backward tape
 

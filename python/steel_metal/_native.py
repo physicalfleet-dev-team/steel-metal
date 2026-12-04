@@ -12,7 +12,7 @@ from pathlib import Path
 
 from .errors import raise_for_status
 
-ABI_VERSION = 1
+ABI_VERSION = 2
 
 
 class BackwardRecordFlag(IntFlag):
@@ -203,6 +203,7 @@ class SimDesc(ctypes.Structure):
         ("body_pair_cell_size", ctypes.c_float),
         ("speculative_contact_gap_max", ctypes.c_float),
         ("observables", ctypes.c_uint32),
+        ("collision_pair_budget", ctypes.c_uint32),
     ]
 
 

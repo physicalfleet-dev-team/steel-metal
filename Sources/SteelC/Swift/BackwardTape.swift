@@ -245,7 +245,8 @@ public func steelBackwardApply(
 
 @_cdecl("steel_backward_destroy")
 public func steelBackwardDestroy(_ handle: OpaquePointer?) {
-    if let handle { Unmanaged<BackwardTapeHandle>.fromOpaque(UnsafeRawPointer(handle)).release() }
+    guard let handle else { return }
+    autoreleasepool { Unmanaged<BackwardTapeHandle>.fromOpaque(UnsafeRawPointer(handle)).release() }
 }
 
 @_cdecl("steel_sim_serial_gpu_time")
@@ -305,7 +306,8 @@ public func steelBackwardRecordedBuffer(
 
 @_cdecl("steel_backward_release_buffer")
 public func steelBackwardReleaseBuffer(_ buffer: UnsafeMutableRawPointer?) {
-    if let buffer { Unmanaged<AnyObject>.fromOpaque(buffer).release() }
+    guard let buffer else { return }
+    autoreleasepool { Unmanaged<AnyObject>.fromOpaque(buffer).release() }
 }
 
 @_cdecl("steel_fd_configure")
