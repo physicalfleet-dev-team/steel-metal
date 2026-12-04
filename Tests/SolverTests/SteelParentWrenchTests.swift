@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import Foundation
+import Metal
 import simd
 import Scene
 import XCTest
@@ -182,6 +183,94 @@ final class SteelParentWrenchTests: XCTestCase {
             XCTAssertEqual(solver.bodyParentForces().isEmpty, options.observables.isEmpty)
         }
         XCTAssertEqual(finals[0], finals[1])
+    }
+
+    func testARunPublishesItsLastSubstep() throws {
+        let model = chain(3)
+        var state = SteelState(model: model)
+        for i in 0..<3 { state.appliedTau[i] = 2 * Float(i + 1) }
+        // Seven substeps in one run, and seven runs of one substep, which publish every substep.
+        let whole = try SteelMetalSolver(model: model, options: options)
+        whole.upload(state)
+        try whole.run(steps: 7, dt: dt)
+        let split = try SteelMetalSolver(model: model, options: options)
+        split.upload(state)
+        for _ in 0..<7 { try split.run(steps: 1, dt: dt) }
+        var a = SteelState(model: model), b = SteelState(model: model)
+        whole.download(into: &a)
+        split.download(into: &b)
+        XCTAssertEqual(a.q + a.qd, b.q + b.qd)
+        XCTAssertGreaterThan(a.qd.map(abs).max()!, 0.1)
+        XCTAssertEqual(whole.bodyParentForces(), split.bodyParentForces())
+    }
+
+    func testResidentRunsPublishBeforeEachAfterStepAndOnTheLastSubstep() throws {
+        let model = chain(3)
+        let resident = try SteelResidentSolver(model: model, initialState: SteelState(model: model), options: options)
+        let published = try XCTUnwrap(resident.bodyParentForceBuffer)
+        // captured[k]: the published buffer before substep k.
+        let captured = (0..<4).map { _ in
+            published.device.makeBuffer(length: published.length, options: .storageModeShared)!
+        }
+        try resident.run(
+            steps: 4, dt: dt, afterStepInterval: 2,
+            beforeStep: { command, _, step in
+                let blit = try XCTUnwrap(command.makeBlitCommandEncoder())
+                blit.copy(from: published, sourceOffset: 0, to: captured[step], destinationOffset: 0, size: published.length)
+                blit.endEncoding()
+            },
+            afterStep: { _, _, _ in })
+        let reference = try SteelMetalSolver(model: model, options: options)
+        reference.upload(SteelState(model: model))
+        var afterTwo: [SteelSpatialForce] = []
+        for step in 0..<4 {
+            try reference.run(steps: 1, dt: dt)
+            if step == 1 { afterTwo = reference.bodyParentForces() }
+        }
+        func floats(_ buffer: MTLBuffer) -> [Float] {
+            Array(UnsafeBufferPointer(start: buffer.contents().assumingMemoryBound(to: Float.self), count: 6 * 3))
+        }
+        func floats(_ wrenches: [SteelSpatialForce]) -> [Float] {
+            wrenches.flatMap { [$0.force.x, $0.force.y, $0.force.z, $0.torque.x, $0.torque.y, $0.torque.z] }
+        }
+        func assertClose(_ actual: [Float], _ expected: [Float], _ what: String) {
+            XCTAssertEqual(actual.count, expected.count, what)
+            for (x, y) in zip(actual, expected) { XCTAssertEqual(x, y, accuracy: 1e-5, "\(what): \(actual) vs \(expected)") }
+        }
+        // Substeps 0 and 2 publish nothing; substep 1 publishes for its afterStep, substep 3 ends the run.
+        XCTAssertEqual(floats(captured[1]), Array(repeating: 0, count: 18))
+        XCTAssertNotEqual(floats(afterTwo), Array(repeating: 0, count: 18))
+        assertClose(floats(captured[2]), floats(afterTwo), "after substep 1")
+        XCTAssertEqual(floats(captured[3]), floats(captured[2]))
+        assertClose(floats(try resident.bodyParentForces()), floats(reference.bodyParentForces()), "after the run")
+    }
+
+    func testKinematicLinkLeavesItsBodyWrenchOut() throws {
+        // A kinematic root rod turning at a fixed rate carries a swinging rod.
+        var articulation = rods(2)
+        articulation.bodies[0].kinematic = true
+        var model = SteelModel(articulations: [articulation], worlds: 1, gravity: F3(0, 0, -g))
+        model.groundEnabled = false
+        var initial = SteelState(model: model)
+        initial.q[0] = 0.3
+        initial.qd[0] = 0.5
+        var results: [([Float], [SteelSpatialForce])] = []
+        for kinematicWrench: [Float] in [[0, 0, 0, 0, 0, 0], [3, -2, 5, 0.5, 1, -0.3]] {
+            var state = initial
+            // The swinging rod's own wrench is taken out as usual.
+            state.bodyWrenches = kinematicWrench + [1, 0.5, 2, 0, -0.2, 0.1]
+            let solver = try SteelMetalSolver(model: model, options: options)
+            solver.upload(state)
+            try solver.run(steps: 40, dt: dt)
+            solver.download(into: &state)
+            XCTAssertEqual(state.qd[0], initial.qd[0])
+            results.append((state.q + state.qd, solver.bodyParentForces()))
+        }
+        // Newton leaves a kinematic body's applied wrench out of its net wrench: the kinematic
+        // rod's wrench moves nothing and changes no published wrench.
+        XCTAssertEqual(results[0].0, results[1].0)
+        XCTAssertEqual(results[0].1, results[1].1)
+        XCTAssertGreaterThan(simd_length(results[0].1[0].force), 1)
     }
 
     func testUnsupportedConfigurationsAreRejected() throws {

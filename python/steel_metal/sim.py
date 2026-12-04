@@ -1031,8 +1031,9 @@ class Sim:
         Newton's ``body_parent_f``: the wrench each link receives from its parent (or the world)
         through its joint. Force xyz [N] then torque xyz [N m] about the link's center of mass,
         world axes. It is the inverse dynamics of the solved motion less gravity, ``body_wrench``
-        and the solved contact forces on the link's subtree; drives, limits and joint torques act
-        through the motion. A sleeping link keeps its last value. Request it with
+        (except on kinematic links, as in Newton) and the solved contact forces on the link's
+        subtree; drives, limits and joint torques act through the motion. A sleeping link keeps its
+        last value. Request it with
         ``observables="body_parent_f"`` (serial solver, ``preset="newton"``).
         """
         self._check_open()

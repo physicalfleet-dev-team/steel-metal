@@ -2461,7 +2461,8 @@ public final class SteelMetalSolver {
             enc = try encodeStep(
                 enc, dt: dt,
                 refreshMass: needsMassRefresh(dt: dt),
-                contactInterval: interval, reusesContacts: step % interval != 0, contacts: contacts)
+                contactInterval: interval, reusesContacts: step % interval != 0,
+                publishesParentWrenches: step == steps - 1, contacts: contacts)
             if SteelGPUDebugLabels.enabled { enc.popDebugGroup() }
             massFactorTimeStep = dt
             stepCounter += 1
@@ -2693,6 +2694,7 @@ public final class SteelMetalSolver {
         contactInterval: Int = 1,
         reusesContacts: Bool = false,
         posesPublished: Bool = false,
+        publishesParentWrenches: Bool = true,
         contacts contactSource: SteelStepContacts = .primitives
     ) throws
         -> MTLComputeCommandEncoder
@@ -3507,7 +3509,11 @@ public final class SteelMetalSolver {
                 positionVelocity: bVOut,
                 finalVelocity: bVOut)
         }
-        if let parentWrenches, let bParentWrenchBodies, let bBodyParentForce {
+        // Only the run's last substep publishes, unless sleeping can freeze an articulation on an
+        // earlier one: a sleeping articulation keeps the wrenches of its last awake substep.
+        if publishesParentWrenches || options.sleepEnabled, let parentWrenches, let bParentWrenchBodies,
+            let bBodyParentForce
+        {
             // Newton's post-solve parent wrenches, while joint S, qdWork and the poses still
             // describe the start of this substep.
             bindPositionParameters()

@@ -838,10 +838,20 @@ kernel void steel_dynamics(constant Params& P [[buffer(0)]],
 #else
         float3 force = m * (aCom - gravity) + drag * vCom;
 #endif
+#if STEEL_PARENT_WRENCH
+        float3 parentForceBias = force, parentTorqueBias = torque;
+#endif
         if (P.hasBodyWrenches) {
             const device packed_float3* wrench = (const device packed_float3*)(ctrlIn + 3 * P.dofCount + 6 * child);
             force -= float3(wrench[0]);
             torque -= float3(wrench[1]);
+#if STEEL_PARENT_WRENCH
+            // Newton leaves a kinematic body's applied wrench out of its net wrench.
+            if (bodyCom[child].w == 0) {
+                parentForceBias = force;
+                parentTorqueBias = torque;
+            }
+#endif
         }
         // Bias torque remains at the body COM throughout backward RNEA.
         float3x3 R =
@@ -866,8 +876,8 @@ kernel void steel_dynamics(constant Params& P [[buffer(0)]],
         // steel_parent_wrenches rebuilds each body's load from the start-of-substep bias,
         // pose and loaded inertia that this solve uses.
         device float4* record = parentWrenchBodies + 6 * child;
-        record[0] = float4(force, m * linearScale);
-        record[1] = float4(torque, angularScale);
+        record[0] = float4(parentForceBias, m * linearScale);
+        record[1] = float4(parentTorqueBias, angularScale);
         record[2] = float4(comLocal, 0);
         record[3] = rotation;
 #endif
@@ -9060,8 +9070,9 @@ inline bool steel_body_load_row(int type) {
 // Newton's eval_post_solve_parent_wrenches: the wrench each body receives through its inbound
 // joint, from inverse dynamics of the substep's solved motion. A body's load is its loaded
 // inertia times the solved acceleration, measured from the velocities the dynamics started from
-// (after velocity-limit prescaling), plus the bias steel_dynamics formed (Coriolis, gravity, body
-// wrenches, drag), less the solved impulse / dt of each contact row on it. Joint-space rows
+// (after velocity-limit prescaling), plus the bias steel_dynamics formed (Coriolis, gravity, drag,
+// and body wrenches except on kinematic bodies, as Newton's _compute_body_net_wrench), less the
+// solved impulse / dt of each contact row on it. Joint-space rows
 // (drives, limits, joint friction, mimics) enter through the acceleration. Subtrees accumulate
 // child to parent. One thread per articulation owns its bodies' six float4 of `bodies`:
 // 0-3 written by steel_dynamics, 4-5 scratch. Output per body: force xyz [N], then torque xyz

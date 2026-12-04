@@ -141,10 +141,11 @@ extension SteelMetalSolver {
     /// from its parent through its inbound joint, in body order (world-major). The force is in
     /// world axes and the torque is about the body's centre of mass. It is the inverse dynamics
     /// of the solved motion (acceleration from the velocities the dynamics started from, after
-    /// velocity-limit prescaling) less gravity, body wrenches and the solved contact impulses / dt
-    /// on the body's subtree; drives, limits and other joint-space rows enter through the
-    /// acceleration. Sleeping articulations keep their last values. Empty unless
-    /// `.bodyParentForce` was selected at construction.
+    /// velocity-limit prescaling) less gravity, body wrenches (except on kinematic bodies, as in
+    /// Newton) and the solved contact impulses / dt on the body's subtree; drives, limits and
+    /// other joint-space rows enter through the acceleration. Only a run's last substep computes
+    /// it (every substep while sleeping is enabled). Sleeping articulations keep their last
+    /// values. Empty unless `.bodyParentForce` was selected at construction.
     public func bodyParentForces() -> [SteelSpatialForce] {
         guard let bBodyParentForce else { return [] }
         let values = bBodyParentForce.contents().assumingMemoryBound(to: Float.self)
@@ -197,7 +198,8 @@ extension SteelResidentSolver {
         return solver.bodyParentForces()
     }
 
-    /// Stable shared view of `bodyParentForces()`, written by each step; nil unless requested.
+    /// Stable shared view of `bodyParentForces()`, written by the last substep of each run and by
+    /// each substep an `afterStep` callback follows; nil unless requested.
     /// Observe the ownership rules for outputs.
     public var bodyParentForceBuffer: MTLBuffer? { solver.bodyParentForceBuffer }
 }

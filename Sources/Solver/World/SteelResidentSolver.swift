@@ -1029,7 +1029,10 @@ public final class SteelResidentSolver {
                         stageEncoder: sampler != nil && step == 0 ? { try? stageEncoder($0, step) } : nil,
                         dt: dt, refreshMass: resetMask != nil || solver.needsMassRefresh(dt: dt),
                         contactInterval: interval, reusesContacts: !collides && producer != nil,
-                        posesPublished: collides, contacts: stepContacts)
+                        posesPublished: collides,
+                        publishesParentWrenches: step == steps - 1
+                            || (afterStep != nil && (step + 1) % afterStepInterval == 0),
+                        contacts: stepContacts)
                     last.endEncoding()
                 } catch {
                     // Without a stage callback encodeStep retains this encoder.

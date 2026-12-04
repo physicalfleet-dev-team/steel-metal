@@ -488,9 +488,10 @@ enum {
        Newton's body_parent_f of the last substep, the wrench each link receives
        from its parent (or the world) through its joint. World force xyz [N],
        then torque xyz about the link's centre of mass [N m]. It is the inverse
-       dynamics of the solved motion less gravity, BODY_WRENCH and the solved
-       contact forces on the link's subtree; drives, limits and joint torques
-       act through the motion. A sleeping link keeps its last value. */
+       dynamics of the solved motion less gravity, BODY_WRENCH (except on
+       kinematic links, as in Newton) and the solved contact forces on the
+       link's subtree; drives, limits and joint torques act through the
+       motion. A sleeping link keeps its last value. */
     STEEL_BUFFER_BODY_PARENT_F = 8,
     STEEL_BUFFER_COUNT = 9
 };
