@@ -25,6 +25,24 @@ def _is_mlx(value: Any) -> bool:
     return type(value).__module__.startswith("mlx")
 
 
+class _NativeSim:
+    """Owns a native simulator: destroyed once the Sim and every view or DLPack export of its
+    memory are gone. Views refer to this owner rather than to the Sim, because the Sim caches its
+    own views and NumPy arrays are not tracked by the garbage collector: a Sim reachable from its
+    views could never be collected."""
+
+    def __init__(self, handle: ctypes.c_void_p):
+        self.handle = handle
+        self.pending: list = []  # MLX inputs of queued (wait=False) steps, held until the GPU is done
+
+    def __del__(self):
+        handle = getattr(self, "handle", None)
+        if handle:
+            native.lib.steel_sim_synchronize(handle)  # finish queued steps; a failure no longer matters
+            native.lib.steel_sim_destroy(handle)
+            self.handle = None
+
+
 class Buffer:
     """A float32 array owned by a Sim, in shared Metal memory: the solver's
     own state or control memory, not a copy.
@@ -51,7 +69,7 @@ class Buffer:
         self.byte_offset = int(desc.byte_offset)  # of element 0 in mtl_buffer
         count = int(np.prod(self.shape))
         storage = (ctypes.c_float * max(count, 1)).from_address(self.address)
-        storage._steel_owner = sim  # numpy views keep the Sim (and its memory) alive
+        storage._steel_owner = sim._native  # numpy views keep the simulator's memory alive
         view = np.ctypeslib.as_array(storage)[:count].reshape(self.shape)
         view.flags.writeable = self.writable
         self._numpy = view
@@ -96,9 +114,10 @@ class Buffer:
         versioned = max_version is not None and max_version[0] >= 1
         if cpu:  # unified memory: the same bytes through their CPU address
             return _dlpack.export_capsule(data=self.address, device=(_dlpack.KDL_CPU, 0), shape=self.shape,
-                                          owner=self._sim, versioned=versioned, read_only=not self.writable)
+                                          owner=self._sim._native, versioned=versioned,
+                                          read_only=not self.writable)
         return _dlpack.export_capsule(data=self.mtl_buffer, device=(_dlpack.KDL_METAL, 0), shape=self.shape,
-                                      byte_offset=self.byte_offset, owner=self._sim, versioned=versioned,
+                                      byte_offset=self.byte_offset, owner=self._sim._native, versioned=versioned,
                                       read_only=not self.writable)
 
 
@@ -384,8 +403,9 @@ class Sim:
         finally:
             model._release(model_handle)
         self._handle = handle
+        self._native = _NativeSim(handle)
         self.solve_mode = solve_mode
-        self._pending: list = []  # MLX inputs of queued (wait=False) steps
+        self._pending = self._native.pending  # MLX inputs of queued (wait=False) steps
         self.model = model  # what each world contains (the viewer draws its links)
         self.world_parameters = world_parameters
         self.substeps = int(substeps)
@@ -438,12 +458,6 @@ class Sim:
 
     def __exit__(self, *exc) -> None:
         self.close()
-
-    def __del__(self):
-        handle = getattr(self, "_handle", None)
-        if handle:
-            native.lib.steel_sim_destroy(handle)
-            self._handle = None
 
     # -- buffers ----------------------------------------------------------
     @property
