@@ -119,6 +119,54 @@ extension ColoredSolver {
         }
     }
 
+    /// `SteelMetalSolver.setBodyMassProperties` as far as the body table holds it without a repack:
+    /// a mass, and a tensor whose principal axes are the body's compiled axes (`principalRotation`
+    /// orients them in the update's frame). The centre of mass stays where it is; a `com` equal to
+    /// it to float rounding is accepted.
+    public func setBodyMassProperties(
+        _ body: Int, _ update: SteelMassPropertiesUpdate, principalRotation: Quat = Quat(real: 1, imag: .zero),
+        world: Int? = nil
+    ) throws {
+        let axes = try update.principalAxes()
+        guard (0..<scene.bodyCount).contains(body) else {
+            throw ColoredSolverError.scene("invalid body or world for inertial update")
+        }
+        let worlds = try steelResolveEditWorlds(
+            world, worldCount: batchWorlds, errorFactory: { ColoredSolverError.scene($0) },
+            message: "invalid body or world for inertial update")
+        let start = bodyTable + body * 8, records = sceneFloatRecords(0)
+        guard UInt32(records[start + 7].w) & 1 == 0 else {
+            throw SteelConfigurationError.unsupported("a prescribed body keeps its mass properties")
+        }
+        // A scene packed directly from a full tensor holds it in the body frame, not in principal axes.
+        guard records[start + 2].y == 0, records[start + 2].z == 0, records[start + 3].z == 0 else {
+            throw SteelConfigurationError.unsupported("a body packed with a full inertia tensor keeps it")
+        }
+        let principal = axes.map { BodyFrame(axes: $0) }
+        if let principal, principal.rotationFloat.vector != principalRotation.vector {
+            throw SteelConfigurationError.unsupported(
+                "turning a body's principal axes is unavailable with the colored solver")
+        }
+        if let com = update.com {
+            let target = principal?.toPrincipal(point: SIMD3<Double>(com))
+                ?? SteelCompiledBodyFrame(principalRotation).compiled(com)
+            for w in worlds {
+                let current = centreOfMass(body, world: w)
+                guard simd_length(target - current) <= 1e-6 * max(1, simd_length(current)) else {
+                    throw SteelConfigurationError.unsupported(
+                        "moving a centre of mass is unavailable with the colored solver")
+                }
+            }
+        }
+        // Fill the values the update keeps from each edited table.
+        for target in world == nil && !perWorldSceneFloats ? [nil] : worlds.map(Optional.some) {
+            let table = sceneFloatRecords(target ?? 0)
+            let current = F3(table[start + 2].x, table[start + 3].y, table[start + 4].z)
+            let moments = axes.map { SIMD3<Float>($0.moments) } ?? current
+            try setBodyInertia(body, mass: update.mass ?? table[start + 1].w, inertia: moments, world: target)
+        }
+    }
+
     /// Change one collider's friction or restitution in one or every replica.
     public func updateShapeMaterial(body: Int, slot: Int = 0, world: Int? = nil, friction: Float? = nil, restitution: Float? = nil) throws {
         try steelValidateContactMaterial(friction: friction, restitution: restitution)

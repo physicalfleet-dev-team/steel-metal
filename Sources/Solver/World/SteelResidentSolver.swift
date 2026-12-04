@@ -373,6 +373,24 @@ public final class SteelResidentSolver {
         try solver.setBodyInertia(bodies, mass: mass, inertia: inertia)
     }
 
+    /// Replace the mass, centre of mass or inertia tensor of selected bodies between completed
+    /// runs (`SteelMetalSolver.setBodyMassProperties`), then republish the body poses.
+    @discardableResult
+    public func setBodyMassProperties(
+        _ bodies: [Int], _ update: SteelMassPropertiesUpdate, principalRotations: [Quat]? = nil
+    ) throws -> Quat? {
+        try checkUsable("body mass property update")
+        let frame = try solver.setBodyMassProperties(bodies, update, principalRotations: principalRotations)
+        if update.com != nil || update.inertia != nil {
+            try submit { command in
+                let encoder = try computeEncoder(command)
+                encodePoses(into: encoder)
+                encoder.endEncoding()
+            }
+        }
+        return frame
+    }
+
     /// Change gravity after pending runs have completed, keeping every world's state and controls.
     public func setWorldGravity(_ vectors: [SIMD3<Float>]) throws {
         try checkUsable("gravity update")
