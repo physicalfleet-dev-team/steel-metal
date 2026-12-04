@@ -314,3 +314,32 @@ def test_a_tape_follows_its_probe_link_when_the_link_frame_turns():
         b = late.backward(seed, seed, grad_normal_impulse=np.ones((1, 1), np.float32))
         for key in a:
             np.testing.assert_array_equal(a[key], b[key], err_msg=key)
+
+
+def test_a_tape_raises_when_its_probe_link_turns_in_only_some_worlds():
+    # Per-world tensors can give a link different principal axes in different worlds. A probe point
+    # has one compiled position per link, so a tape cannot place it: recording on an existing tape
+    # and creating a new one raise and leave the state alone. A tape without probes still records.
+    sphere = sm.Model(gravity=(0, 0, -9.81), ground=sm.Ground(friction=0.5)).add_articulation([
+        sm.Link(name="ball", joint="free", mass=2.0, inertia=(0.008, 0.008, 0.008), angular_damping=0,
+                friction=0.5, restitution=0, shape=sm.Sphere(0.1))])
+    probes = [("ball", (0.03, -0.02, -0.09), 0.01)]
+    start = (np.tile([0, 0, 0.1, 0, 0, 0, 1], 2).astype(np.float32), np.zeros(12, np.float32))
+    kw = dict(preset="newton", solve_mode="serial", contacts="auto", observables="contact_f", dt=0.005,
+              iterations=64)
+    with sm.Sim(sphere, 2, **kw) as sim:
+        early = sim.backward_tape(probes)
+        sim.set_state(*start)
+        # Mass and centre of mass alone keep the axes.
+        sim.set_body_mass_properties(0, mass=2.5, com=(0.01, 0.0, 0.0), world=1)
+        early.step(1)
+        sim.set_body_mass_properties(0, inertia=np.array(TILTED_BALL[2], np.float32), world=1)
+        q, qd = sim.joint_q.numpy().copy(), sim.joint_qd.numpy().copy()
+        with pytest.raises(sm.UnsupportedModelError, match="different principal axes in different worlds"):
+            early.step(1)
+        np.testing.assert_array_equal(sim.joint_q.numpy(), q)
+        np.testing.assert_array_equal(sim.joint_qd.numpy(), qd)
+        with pytest.raises(sm.UnsupportedModelError, match="different principal axes in different worlds"):
+            sim.backward_tape(probes)
+        sim.backward_tape().step(1)
+        assert not np.array_equal(sim.joint_q.numpy(), q)

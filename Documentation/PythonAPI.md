@@ -41,4 +41,4 @@ with sm.Sim(sm.free_box(), worlds=1, preset="newton", contacts="pipeline") as si
     gradients = tape.backward(np.zeros_like(seed), seed)
 ```
 
-Contact feature switches, changing normals, impacts and closure or mimic sensitivities have incomplete derivatives. Inspect `tape.contact_solve_diagnostics` for per-world residuals and damping. [Tape API](../python/steel_metal/backward_tape.py) · [MLX pullback](../python/steel_metal/backward_mlx.py)
+Contact feature switches, changing normals, impacts and closure or mimic sensitivities have incomplete derivatives. Inspect `tape.contact_solve_diagnostics` for per-world residuals and damping. A probe needs its link to have the same principal axes in every world. If a per-world `set_body_mass_properties` tensor turns a probed link's axes in only some worlds, creating a tape with a probe on that link, or recording on an existing one, raises `UnsupportedModelError`. Per-world mass and centre-of-mass edits are fine. [Tape API](../python/steel_metal/backward_tape.py) · [MLX pullback](../python/steel_metal/backward_mlx.py)
