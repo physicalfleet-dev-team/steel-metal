@@ -967,7 +967,11 @@ class Sim:
         """Copy the complete state of world `source` (joint_q, joint_qd and all
         solver history) to `targets` on the GPU. Under identical controls the
         targets then step bitwise as the source does. A target equal to the
-        source is ignored; controls and reset templates are not copied."""
+        source is ignored; controls and reset templates are not copied. After
+        per-world model edits (e.g. ``set_body_mass_properties``), a target whose
+        mass properties differ from the source's refreshes its mass factor at the
+        next step, and one whose link frames differ starts with cleared contact
+        history; ``restore`` does the same against the snapshot's worlds."""
         self._check_open()
         indices = self._indices(targets)
         if not 0 <= int(source) < self.worlds:

@@ -345,16 +345,19 @@ extension SteelModel {
                 throw SteelConfigurationError.unsupported("a prescribed body keeps its mass properties")
             }
             let current = SteelCompiledBodyFrame(old)
-            var saved = authored[b] ?? SteelAuthoredBodyFrames(
-                child: current.authored(jointXc[j]), com: current.authored(bodyCom[b]),
-                parents: Dictionary(uniqueKeysWithValues: jointParent.indices.filter { jointParent[$0] == Int32(b) }
-                    .map { ($0, current.authored(jointXp[$0])) }))
+            var saved = authored[b].map { $0.frame.vector == old.vector ? $0 : $0.rebased(compiledFrame: old) }
+                ?? SteelAuthoredBodyFrames(
+                    child: current.authored(jointXc[j]), com: current.authored(bodyCom[b]),
+                    parents: Dictionary(uniqueKeysWithValues: jointParent.indices.filter { jointParent[$0] == Int32(b) }
+                        .map { ($0, current.authored(jointXp[$0])) }),
+                    frame: old)
             if let com = update.com { saved.com = SIMD3<Double>(com) }
-            kept[b] = saved
             if let mass = update.mass { edited.bodyMass[b] = mass }
             if let axes { edited.bodyInertia[b] = SIMD3<Float>(axes.moments) }
             // `next` is the compiled frame after the update, oriented by `principal` in B when it turns.
             let next = principal.flatMap { $0.rotationFloat.vector == old.vector ? nil : $0 }
+            saved.frame = next?.rotationFloat ?? old
+            kept[b] = saved
             if let com = update.com {
                 edited.bodyCom[b] = principal?.toPrincipal(point: saved.com) ?? current.compiled(com)
             } else if let next {
@@ -386,12 +389,65 @@ extension SteelModel {
     }
 }
 
+/// The model values one world's carried history was built from, compared bitwise when history
+/// moves between worlds or comes back from a snapshot (`SteelResidentSolver.branch`/`restore`).
+struct SteelWorldModelKey: Equatable {
+    /// What the mass factor depends on: mass properties, damping, joint frames and axes, armature
+    /// and drive gains.
+    var mass: [UInt32]
+    /// The compiled link frames, in which contact anchors, witnesses and staged contacts are kept.
+    var frames: [UInt32]
+}
+
+extension SteelModel {
+    /// The joints whose child body is in each world.
+    var jointsByWorld: [[Int]] {
+        var joints = Array(repeating: [Int](), count: worldCount)
+        for j in jointChild.indices { joints[Int(bodyWorld[Int(jointChild[j])])].append(j) }
+        return joints
+    }
+
+    /// `joints`: the world's joints (`jointsByWorld`).
+    func worldModelKey(_ world: Int, joints: [Int]) -> SteelWorldModelKey {
+        // Bodies are stored world-major, the same number in every world.
+        let perWorld = bodyCount / max(worldCount, 1)
+        let bodies = world * perWorld..<(world + 1) * perWorld
+        let dofs = joints.flatMap { Int(jointQdStart[$0])..<Int(jointQdStart[$0 + 1]) }
+        func bits(_ v: F3) -> [UInt32] { [v.x.bitPattern, v.y.bitPattern, v.z.bitPattern] }
+        func bits(_ x: Transform) -> [UInt32] { bits(x.position) + x.rotation.vector.indices.map { x.rotation.vector[$0].bitPattern } }
+        let frames = joints.flatMap { bits(jointXp[$0]) + bits(jointXc[$0]) }
+        var mass = frames
+        for b in bodies {
+            mass += [bodyMass[b].bitPattern] + bits(bodyInertia[b]) + bits(bodyCom[b])
+            mass += (0..<4).map { bodyMotionParameters[b][$0].bitPattern }
+        }
+        for d in dofs {
+            mass += bits(jointDofAxis[d])
+            mass += [armature[d], targetKe[d], targetKd[d], passiveStiffness[d], passiveDamping[d]].map(\.bitPattern)
+        }
+        return SteelWorldModelKey(mass: mass, frames: frames)
+    }
+}
+
 /// A body's own joint frame, the frames of the joints it carries, and its centre of mass, in the
 /// frame B its mass properties are given in.
 struct SteelAuthoredBodyFrames {
     var child: ScenePose
     var com: SIMD3<Double>
     var parents: [Int: ScenePose]
+    /// The orientation of the body's compiled frame in B.
+    var frame: Quat
+
+    /// The same frames in the basis in which the compiled frame has the orientation `compiledFrame`
+    /// (an update given in another frame, such as the compiled frame itself).
+    func rebased(compiledFrame: Quat) -> Self {
+        let q = simd_quatd(vector: SIMD4<Double>(compiledFrame.vector))
+            * simd_quatd(vector: SIMD4<Double>(frame.vector)).inverse
+        func pose(_ x: ScenePose) -> ScenePose {
+            ScenePose(position: q.act(x.position), rotation: (q * x.rotation).normalized)
+        }
+        return Self(child: pose(child), com: q.act(com), parents: parents.mapValues(pose), frame: compiledFrame)
+    }
 }
 
 /// A body's compiled frame P, oriented by `qBP` in the frame B its mass properties are given in.
@@ -420,6 +476,20 @@ struct SteelCompiledBodyFrame {
     /// A point of B in P.
     func compiled(_ point: F3) -> F3 {
         isIdentity ? point : SIMD3<Float>(qBP.inverse.act(SIMD3<Double>(point)))
+    }
+
+    /// The diagonal of a symmetric tensor of B expressed in P, when it is diagonal there to float
+    /// rounding (off-diagonal terms within 1e-5 of its largest entry, the symmetry tolerance of
+    /// `SteelMassPropertiesUpdate`); nil otherwise.
+    func diagonal(of tensor: simd_float3x3) -> F3? {
+        let r = simd_matrix3x3(qBP)
+        let b = simd_double3x3(columns: (
+            SIMD3<Double>(tensor.columns.0), SIMD3<Double>(tensor.columns.1), SIMD3<Double>(tensor.columns.2)))
+        let p = r.transpose * b * r
+        let scale = (0..<3).flatMap { c in (0..<3).map { abs(p[c][$0]) } }.max() ?? 0
+        guard [(0, 1), (0, 2), (1, 2)].allSatisfy({ abs(p[$0.0][$0.1]) <= 1e-5 * scale && abs(p[$0.1][$0.0]) <= 1e-5 * scale })
+        else { return nil }
+        return F3(Float(p[0][0]), Float(p[1][1]), Float(p[2][2]))
     }
 }
 

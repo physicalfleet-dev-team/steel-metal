@@ -304,6 +304,39 @@ final class SteelMassPropertiesTests: XCTestCase {
         XCTAssertEqual(largestDifference(try rollout(freeSim, 30), try rollout(untouched, 30)), 0)
     }
 
+    /// Without principal rotations an update is given in the body's current compiled frame. After a
+    /// turn that is the new frame, so the saved COM and joint frames must be carried into it: two
+    /// such turns in a row keep the physical COM and joint anchor where they were.
+    func testDefaultFrameUpdatesKeepTheComAndJointFramesInPlace() throws {
+        var d = SceneDescription(name: "hinge")
+        d.bodies = [
+            Body(name: "link", mass: 1, principalInertia: SIMD3(0.01, 0.02, 0.03), centerOfMass: SIMD3(0.25, 0, 0))
+        ]
+        d.joints = [.revolute("hinge", parent: nil, child: 0, parentFrame: .translation(0, 0, 1), axis: SIMD3(0, 1, 0))]
+        let compiled = try SceneCompiler.compile(d)
+        XCTAssertEqual(compiled.principalRotation[0].vector, Quat(real: 1, imag: .zero).vector)
+        let sim = try solver(compiled)
+        let com = sim.model.bodyCom[0], child = sim.model.jointXc[0]
+        let tensor = SteelMassPropertiesUpdate(inertia: Self.update(Self.tilted).inertia)
+        var turn = simd_quatd(real: 1, imag: .zero)
+        for _ in 0..<2 {
+            let frame = try XCTUnwrap(try sim.setBodyMassProperties([0], tensor))
+            XCTAssertNotEqual(frame.vector, Quat(real: 1, imag: .zero).vector, "the tensor turns the frame")
+            turn = turn * simd_quatd(vector: SIMD4<Double>(frame.vector))
+        }
+        // `turn` orients the current compiled frame in the original one.
+        let movedCom = turn.act(SIMD3<Double>(sim.model.bodyCom[0]))
+        let x = sim.model.jointXc[0]
+        let movedAnchor = turn.act(SIMD3<Double>(x.position))
+        let movedAxes = turn * simd_quatd(vector: SIMD4<Double>(x.rotation.vector))
+        XCTAssertLessThan(simd_distance(movedCom, SIMD3<Double>(com)), 1e-6)
+        XCTAssertNotEqual(sim.model.bodyCom[0], com)
+        XCTAssertLessThan(simd_distance(movedAnchor, SIMD3<Double>(child.position)), 1e-6)
+        let original = simd_quatd(vector: SIMD4<Double>(child.rotation.vector)).normalized
+        let angle = 2 * acos(min(1, abs(simd_dot(movedAxes.normalized.vector, original.vector))))
+        XCTAssertLessThan(angle, 1e-5, "the joint frame turned")
+    }
+
     /// A centre of mass moved along a pendulum lengthens its period as I_pivot / (m g L) predicts.
     func testMovingTheCentreOfMassOutwardLengthensAPendulumPeriod() throws {
         var d = SceneDescription(name: "pendulum")

@@ -230,3 +230,87 @@ def test_colored_takes_mass_and_moments_and_keeps_the_com():
             s.step(5, body_wrench=[2., 0., 0., 0., 0., 3.])
         np.testing.assert_array_equal(sim.joint_qd.numpy(), reference.joint_qd.numpy())
         np.testing.assert_array_equal(sim.joint_q.numpy(), reference.joint_q.numpy())
+
+
+def test_colored_takes_a_tensor_that_is_diagonal_in_the_current_axes(tmp_path):
+    # An isotropic tensor is diagonal in any axes, including the tilted ones the body was loaded with.
+    model = load(tmp_path, "tilted", free_body(TILTED))
+    kw = dict(solve_mode="colored", preset="newton", dt=.01)
+    with sm.Sim(model, 2, **kw) as sim, sm.Sim(model, 2, **kw) as reference:
+        sim.set_body_mass_properties(0, inertia=np.eye(3, dtype=np.float32), world=1)
+        reference.set_body_inertia(0, mass=TILTED[0], inertia=(1., 1., 1.), world=1)
+        for s in (sim, reference):
+            s.set_state(np.tile(FREE_STATE[0], 2), np.tile(FREE_STATE[1], 2))
+            s.step(5)
+        np.testing.assert_array_equal(sim.joint_qd.numpy(), reference.joint_qd.numpy())
+        np.testing.assert_array_equal(sim.joint_q.numpy(), reference.joint_q.numpy())
+
+
+def hinge():
+    return sm.Model(gravity=(0, 0, 0)).add_articulation([
+        sm.Link(joint="revolute", axis=(0, 1, 0), mass=1.0, inertia=(1.0, 1.0, 1.0), angular_damping=0.)])
+
+
+@pytest.mark.parametrize("copy", ["branch", "restore"])
+def test_copied_history_refreshes_the_mass_factor_of_an_edited_world(copy):
+    # Worlds 1-3 carry their COM 1 m off the axis (2 kg m^2 about it), world 0 on it (1 kg m^2).
+    # World 0's state and history copied into world 1 must not bring world 0's mass factor along:
+    # 1 N m for 0.01 s then turns world 1 at 0.005 rad/s like world 3, not at 0.01 rad/s.
+    with sm.Sim(hinge(), 4, preset="newton", dt=0.001, update_mass_matrix_interval=12) as sim:
+        for world in (1, 2, 3):
+            sim.set_body_mass_properties(0, com=(1.0, 0, 0), world=world)
+        sim.step(1)
+        if copy == "branch":
+            sim.branch(0, [1])
+        else:
+            sim.restore(sim.snapshot([0]), [1])
+        sim.step(10, joint_torque=np.ones((4, 1), np.float32))
+        qd = sim.joint_qd.numpy()[:, 0]
+    assert qd[0] == pytest.approx(0.01, rel=1e-4)
+    assert qd[3] == pytest.approx(0.005, rel=1e-4)
+    np.testing.assert_array_equal(qd[[1, 2]], qd[[3, 3]])
+
+
+def test_copied_history_keeps_the_cadence_when_the_worlds_match():
+    # Identical worlds: a branch or restore leaves the factor schedule alone, so the target replays
+    # the source bitwise.
+    with sm.Sim(hinge(), 3, preset="newton", dt=0.001, update_mass_matrix_interval=12) as sim:
+        for world in range(3):
+            sim.set_body_mass_properties(0, com=(1.0, 0, 0), world=world)
+        sim.step(3, joint_torque=np.array([[1.0], [0.5], [0.25]], np.float32))
+        snapshot = sim.snapshot([0])
+        sim.branch(0, [1])
+        sim.restore(snapshot, [2])
+        sim.step(10, joint_torque=np.ones((3, 1), np.float32))
+        q, qd = sim.joint_q.numpy(), sim.joint_qd.numpy()
+    np.testing.assert_array_equal(q[1:], q[[0, 0]])
+    np.testing.assert_array_equal(qd[1:], qd[[0, 0]])
+
+
+def test_a_tape_follows_its_probe_link_when_the_link_frame_turns():
+    # An off-centre probe on a resting sphere: a tape made before the tensor turns the link frame
+    # must place the probe as a tape made after the edit does.
+    sphere = sm.Model(gravity=(0, 0, -9.81), ground=sm.Ground(friction=0.5)).add_articulation([
+        sm.Link(name="ball", joint="free", mass=2.0, inertia=(0.008, 0.008, 0.008), angular_damping=0,
+                friction=0.5, restitution=0, shape=sm.Sphere(0.1))])
+    probes = [("ball", (0.03, -0.02, -0.09), 0.01)]
+    start = (np.array([0, 0, 0.1, 0, 0, 0, 1], np.float32), np.zeros(6, np.float32))
+    kw = dict(preset="newton", solve_mode="serial", contacts="auto", observables="contact_f", dt=0.005,
+              iterations=64)
+    with sm.Sim(sphere, 1, **kw) as reused, sm.Sim(sphere, 1, **kw) as fresh:
+        tensor = np.array(TILTED_BALL[2], np.float32)
+        early = reused.backward_tape(probes)
+        for sim in (reused, fresh):
+            sim.set_state(*start)
+            sim.set_body_mass_properties(0, inertia=tensor)
+        late = fresh.backward_tape(probes)
+        for tape in (early, late):
+            tape.step(1)
+        np.testing.assert_array_equal(reused.joint_q.numpy(), fresh.joint_q.numpy())
+        assert late.normal_impulses[0, 0] > 0
+        np.testing.assert_array_equal(early.normal_impulses, late.normal_impulses)
+        seed = np.zeros((1, 6), np.float32)
+        a = early.backward(seed, seed, grad_normal_impulse=np.ones((1, 1), np.float32))
+        b = late.backward(seed, seed, grad_normal_impulse=np.ones((1, 1), np.float32))
+        for key in a:
+            np.testing.assert_array_equal(a[key], b[key], err_msg=key)

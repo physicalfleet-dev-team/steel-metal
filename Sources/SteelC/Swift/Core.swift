@@ -1473,7 +1473,10 @@ final class SteelSimulation {
         guard let frame = try resident.setBodyMassProperties(bodies, update, principalRotations: frames),
               !(principalRotation.isEmpty && frame.vector == identity.vector) else { return }
         if principalRotation.isEmpty { principalRotation = Array(repeating: identity, count: worlds * linksPerWorld) }
+        let turned = bodies.filter { principalRotation[$0].vector != frame.vector }
         for b in bodies { principalRotation[b] = frame }
+        // Tape contact anchors are kept in link frames; tapes move their probes at the next recording.
+        if !turned.isEmpty { invalidateAnchors(in: turned.map { $0 / linksPerWorld }) }
     }
 
     private var currentGravity: [SIMD3<Float>] = []

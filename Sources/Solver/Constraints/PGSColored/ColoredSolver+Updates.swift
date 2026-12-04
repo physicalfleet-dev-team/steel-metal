@@ -143,13 +143,20 @@ extension ColoredSolver {
             throw SteelConfigurationError.unsupported("a body packed with a full inertia tensor keeps it")
         }
         let principal = axes.map { BodyFrame(axes: $0) }
-        if let principal, principal.rotationFloat.vector != principalRotation.vector {
-            throw SteelConfigurationError.unsupported(
-                "turning a body's principal axes is unavailable with the colored solver")
+        let compiled = SteelCompiledBodyFrame(principalRotation)
+        // Moments along the compiled axes: the compiler's when it finds those axes, otherwise the
+        // diagonal of the tensor in the compiled frame when that is diagonal there (repeated
+        // moments leave the compiler a choice of axes, e.g. an isotropic tensor on a tilted body).
+        var moments = axes.map { SIMD3<Float>($0.moments) }
+        if let principal, let inertia = update.inertia, principal.rotationFloat.vector != principalRotation.vector {
+            guard let diagonal = compiled.diagonal(of: inertia) else {
+                throw SteelConfigurationError.unsupported(
+                    "turning a body's principal axes is unavailable with the colored solver")
+            }
+            moments = diagonal
         }
         if let com = update.com {
-            let target = principal?.toPrincipal(point: SIMD3<Double>(com))
-                ?? SteelCompiledBodyFrame(principalRotation).compiled(com)
+            let target = compiled.compiled(com)
             for w in worlds {
                 let current = centreOfMass(body, world: w)
                 guard simd_length(target - current) <= 1e-6 * max(1, simd_length(current)) else {
@@ -162,8 +169,7 @@ extension ColoredSolver {
         for target in world == nil && !perWorldSceneFloats ? [nil] : worlds.map(Optional.some) {
             let table = sceneFloatRecords(target ?? 0)
             let current = F3(table[start + 2].x, table[start + 3].y, table[start + 4].z)
-            let moments = axes.map { SIMD3<Float>($0.moments) } ?? current
-            try setBodyInertia(body, mass: update.mass ?? table[start + 1].w, inertia: moments, world: target)
+            try setBodyInertia(body, mass: update.mass ?? table[start + 1].w, inertia: moments ?? current, world: target)
         }
     }
 
