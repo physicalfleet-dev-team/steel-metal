@@ -27,13 +27,18 @@ def _is_mlx(value: Any) -> bool:
 
 class _NativeSim:
     """Owns a native simulator: destroyed once the Sim and every view or DLPack export of its
-    memory are gone. Views refer to this owner rather than to the Sim, because the Sim caches its
-    own views and NumPy arrays are not tracked by the garbage collector: a Sim reachable from its
-    views could never be collected."""
+    memory are gone. Buffers, their views and exports refer to this owner and never to the Sim:
+    NumPy and MLX arrays keep what they reference alive without the garbage collector seeing it,
+    so a Sim reachable from an array it holds (a cached view, a queued MLX input) could never be
+    collected."""
 
     def __init__(self, handle: ctypes.c_void_p):
         self.handle = handle
-        self.pending: list = []  # MLX inputs of queued (wait=False) steps, held until the GPU is done
+        self.closed = False
+
+    def check_open(self) -> None:
+        if self.closed:
+            raise InvalidArgumentError("Sim is closed")
 
     def __del__(self):
         handle = getattr(self, "handle", None)
@@ -41,6 +46,36 @@ class _NativeSim:
             native.lib.steel_sim_synchronize(handle)  # finish queued steps; a failure no longer matters
             native.lib.steel_sim_destroy(handle)
             self.handle = None
+
+
+class _Export:
+    """The DLPack producer of a Buffer's memory. MLX keeps the producer of a zero-copy import
+    alive for the life of the array, so the array a Buffer caches is imported from this object,
+    which holds only the native owner, rather than from the Buffer itself."""
+
+    def __init__(self, owner: _NativeSim, address: int, mtl_buffer: int, byte_offset: int,
+                 shape: tuple[int, ...], writable: bool):
+        self._owner = owner
+        self.address, self.mtl_buffer, self.byte_offset = address, mtl_buffer, byte_offset
+        self.shape, self.writable = shape, writable
+
+    def __dlpack_device__(self) -> tuple[int, int]:
+        return (_dlpack.KDL_METAL, 0)
+
+    def __dlpack__(self, *, stream=None, max_version=None, dl_device=None, copy=None):
+        self._owner.check_open()
+        if copy:
+            raise BufferError("steel_metal buffers export without copying only")
+        cpu = dl_device is not None and tuple(dl_device)[0] == _dlpack.KDL_CPU
+        if dl_device is not None and not cpu and tuple(dl_device) != (_dlpack.KDL_METAL, 0):
+            raise BufferError(f"cannot export to DLPack device {dl_device}")
+        versioned = max_version is not None and max_version[0] >= 1
+        if cpu:  # unified memory: the same bytes through their CPU address
+            return _dlpack.export_capsule(data=self.address, device=(_dlpack.KDL_CPU, 0), shape=self.shape,
+                                          owner=self._owner, versioned=versioned, read_only=not self.writable)
+        return _dlpack.export_capsule(data=self.mtl_buffer, device=(_dlpack.KDL_METAL, 0), shape=self.shape,
+                                      byte_offset=self.byte_offset, owner=self._owner, versioned=versioned,
+                                      read_only=not self.writable)
 
 
 class Buffer:
@@ -58,7 +93,7 @@ class Buffer:
     def __init__(self, sim: "Sim", name: str):
         desc = native.BufferDesc()
         native.check(native.lib.steel_sim_get_buffer(sim._handle, native.BUFFER[name], ctypes.byref(desc)))
-        self._sim = sim
+        self._owner = sim._native  # not the Sim: arrays that keep this Buffer alive must not keep the Sim
         self.name = name
         self.shape = tuple(int(desc.shape[i]) for i in range(desc.ndim))
         self.dtype = np.float32
@@ -73,6 +108,8 @@ class Buffer:
         view = np.ctypeslib.as_array(storage)[:count].reshape(self.shape)
         view.flags.writeable = self.writable
         self._numpy = view
+        self._export = _Export(self._owner, self.address, self.mtl_buffer, self.byte_offset, self.shape,
+                               self.writable)
         self._mlx = None
 
     def __repr__(self) -> str:
@@ -81,7 +118,7 @@ class Buffer:
 
     def numpy(self) -> np.ndarray:
         """Zero-copy ndarray view. Outputs are read-only views."""
-        self._sim._check_open()
+        self._owner.check_open()
         return self._numpy
 
     def __array__(self, dtype=None, copy=None):
@@ -94,31 +131,18 @@ class Buffer:
 
         The same array object is returned every time. Holding it here keeps
         MLX from donating this memory to the output of an operation."""
-        self._sim._check_open()
+        self._owner.check_open()
         if self._mlx is None:
             import mlx.core as mx
 
-            self._mlx = mx.from_dlpack(self, copy=False)
+            self._mlx = mx.from_dlpack(self._export, copy=False)
         return self._mlx
 
     def __dlpack_device__(self) -> tuple[int, int]:
-        return (_dlpack.KDL_METAL, 0)
+        return self._export.__dlpack_device__()
 
     def __dlpack__(self, *, stream=None, max_version=None, dl_device=None, copy=None):
-        self._sim._check_open()
-        if copy:
-            raise BufferError("steel_metal buffers export without copying only")
-        cpu = dl_device is not None and tuple(dl_device)[0] == _dlpack.KDL_CPU
-        if dl_device is not None and not cpu and tuple(dl_device) != (_dlpack.KDL_METAL, 0):
-            raise BufferError(f"cannot export to DLPack device {dl_device}")
-        versioned = max_version is not None and max_version[0] >= 1
-        if cpu:  # unified memory: the same bytes through their CPU address
-            return _dlpack.export_capsule(data=self.address, device=(_dlpack.KDL_CPU, 0), shape=self.shape,
-                                          owner=self._sim._native, versioned=versioned,
-                                          read_only=not self.writable)
-        return _dlpack.export_capsule(data=self.mtl_buffer, device=(_dlpack.KDL_METAL, 0), shape=self.shape,
-                                      byte_offset=self.byte_offset, owner=self._sim._native, versioned=versioned,
-                                      read_only=not self.writable)
+        return self._export.__dlpack__(stream=stream, max_version=max_version, dl_device=dl_device, copy=copy)
 
 
 @dataclass(frozen=True)
@@ -405,7 +429,7 @@ class Sim:
         self._handle = handle
         self._native = _NativeSim(handle)
         self.solve_mode = solve_mode
-        self._pending = self._native.pending  # MLX inputs of queued (wait=False) steps
+        self._pending: list = []  # MLX inputs of queued (wait=False) steps
         self.model = model  # what each world contains (the viewer draws its links)
         self.world_parameters = world_parameters
         self.substeps = int(substeps)
@@ -448,10 +472,18 @@ class Sim:
     def close(self) -> None:
         """Release the simulator. Views exported earlier keep the memory alive."""
         self._closed = True
+        if hasattr(self, "_native"):
+            self._native.closed = True
 
     def _check_open(self) -> None:
         if getattr(self, "_closed", False):
             raise InvalidArgumentError("Sim is closed")
+
+    def __del__(self):
+        # Queued steps read their MLX inputs on the GPU: hold them until those steps are done.
+        native_sim = getattr(self, "_native", None)
+        if getattr(self, "_pending", None) and native_sim is not None and native_sim.handle:
+            native.lib.steel_sim_synchronize(native_sim.handle)  # a failure no longer matters
 
     def __enter__(self) -> "Sim":
         return self
