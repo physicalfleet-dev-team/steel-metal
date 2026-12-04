@@ -29,7 +29,8 @@
  *   state), steel_sim_branch and steel_sim_restore, and are stable otherwise.
  *   The body poses are always the forward kinematics of JOINT_Q. Do not write
  *   outputs directly: the state functions validate, clear history and
- *   refresh poses.
+ *   refresh poses. The BODY_PARENT_F observable is written only by
+ *   steel_sim_step.
  * - Inputs (TARGET_POS, TARGET_VEL, JOINT_TORQUE) are read by steel_sim_step on
  *   the GPU. The caller may write them at any time while no call is executing;
  *   the sim never writes them, except when copying a bound device input into
@@ -483,7 +484,15 @@ enum {
     /* input [worlds, links_per_world, 6]: world force xyz [N] and torque xyz
        about the body centre of mass [N m]. Held until overwritten. */
     STEEL_BUFFER_BODY_WRENCH = 7,
-    STEEL_BUFFER_COUNT = 8
+    /* output [worlds, links_per_world, 6], only with STEEL_OBSERVE_BODY_PARENT_F:
+       Newton's body_parent_f of the last substep, the wrench each link receives
+       from its parent (or the world) through its joint. World force xyz [N],
+       then torque xyz about the link's centre of mass [N m]. It is the inverse
+       dynamics of the solved motion less gravity, BODY_WRENCH and the solved
+       contact forces on the link's subtree; drives, limits and joint torques
+       act through the motion. A sleeping link keeps its last value. */
+    STEEL_BUFFER_BODY_PARENT_F = 8,
+    STEEL_BUFFER_COUNT = 9
 };
 
 typedef int32_t steel_dtype;
@@ -695,7 +704,13 @@ enum {
                                         were dropped in that substep */
 };
 /* out receives one status byte per world; count must equal worlds. */
-enum { STEEL_OBSERVE_CONTACT_FORCE = 1u };
+enum {
+    STEEL_OBSERVE_CONTACT_FORCE = 1u,
+    /* Publishes STEEL_BUFFER_BODY_PARENT_F. Requires the serial solve mode, the
+       Newton preset's semi-implicit Euler integrator and a model without loop
+       closures; steel_sim_create fails with STEEL_ERROR_UNSUPPORTED otherwise. */
+    STEEL_OBSERVE_BODY_PARENT_F = 2u
+};
 typedef struct steel_contact_force {
     int32_t world, body_a, body_b, shape_a, shape_b;
     uint32_t feature;

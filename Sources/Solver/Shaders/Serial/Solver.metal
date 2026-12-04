@@ -556,6 +556,9 @@ kernel void steel_dynamics(constant Params& P [[buffer(0)]],
 #if STEEL_DEVICE_DYNAMICS_SCRATCH
                            device float* scratch [[buffer(28)]],
 #endif
+#if STEEL_PARENT_WRENCH
+                           device float4* parentWrenchBodies [[buffer(29)]],
+#endif
                            uint orderIndex [[thread_position_in_grid]]) {
     if (orderIndex >= P.articulationCount)
         return;
@@ -858,6 +861,15 @@ kernel void steel_dynamics(constant Params& P [[buffer(0)]],
 #if STEEL_HAS_CLOSURE_ROTORS
         closureMotion[child * 2] = float4(v[3], v[4], v[5], 0);
         closureMotion[child * 2 + 1] = float4(a[3], a[4], a[5], 0);
+#endif
+#if STEEL_PARENT_WRENCH
+        // steel_parent_wrenches rebuilds each body's load from the start-of-substep bias,
+        // pose and loaded inertia that this solve uses.
+        device float4* record = parentWrenchBodies + 6 * child;
+        record[0] = float4(force, m * linearScale);
+        record[1] = float4(torque, angularScale);
+        record[2] = float4(comLocal, 0);
+        record[3] = rotation;
 #endif
     }
 
@@ -9036,6 +9048,120 @@ kernel void steel_integrate(constant Params& P [[buffer(0)]],
     if (invalid)
         atomic_store_explicit(runDiagnostics + world * 4 + 2, 1u, memory_order_relaxed);
 }
+
+#if STEEL_PARENT_WRENCH && STEEL_OBSERVE
+// Rows whose impulses act on bodies as Cartesian loads: contact normal, friction, rolling, spin
+// and torsion rows, and the patch moment rows. Joint-space rows act through the acceleration.
+inline bool steel_body_load_row(int type) {
+    return type == ROW_CONTACT || type == ROW_FRICTION || type == ROW_PATCH_MOMENT || type == ROW_PATCH_TIPPING
+           || type == ROW_ROLLING || type == ROW_SPIN || type == ROW_TORSION;
+}
+
+// Newton's eval_post_solve_parent_wrenches: the wrench each body receives through its inbound
+// joint, from inverse dynamics of the substep's solved motion. A body's load is its loaded
+// inertia times the solved acceleration, measured from the velocities the dynamics started from
+// (after velocity-limit prescaling), plus the bias steel_dynamics formed (Coriolis, gravity, body
+// wrenches, drag), less the solved impulse / dt of each contact row on it. Joint-space rows
+// (drives, limits, joint friction, mimics) enter through the acceleration. Subtrees accumulate
+// child to parent. One thread per articulation owns its bodies' six float4 of `bodies`:
+// 0-3 written by steel_dynamics, 4-5 scratch. Output per body: force xyz [N], then torque xyz
+// [N m] about the body COM, world axes.
+kernel void steel_parent_wrenches(constant Params& P [[buffer(0)]],
+                                  const device int* artJointStart [[buffer(1)]],
+                                  const device int* jointParent [[buffer(2)]],
+                                  const device int* jointChild [[buffer(3)]],
+                                  const device int* jointQdStart [[buffer(4)]],
+                                  const device float* jointS [[buffer(5)]],
+                                  const device float* qdWork [[buffer(6)]],
+                                  const device float* solvedVelocity [[buffer(7)]],
+                                  const device float4* bodyInertia [[buffer(8)]],
+                                  const device float4* artOrigin [[buffer(9)]],
+                                  const device int* artWorld [[buffer(10)]],
+                                  const device int* jointArticulation [[buffer(11)]],
+                                  const device int* rowCount [[buffer(12)]],
+                                  const device int* rowType [[buffer(13)]],
+                                  const device float* rowLambda [[buffer(14)]],
+                                  device int* rowBlockMeta [[buffer(15)]],
+                                  const device uint* artAsleep [[buffer(16)]],
+                                  device float4* bodies [[buffer(17)]],
+                                  device float* parentForce [[buffer(18)]],
+                                  uint art [[thread_position_in_grid]]) {
+    if (art >= P.articulationCount)
+        return;
+    // A sleeping articulation keeps the wrenches it last published, as Newton freezes them.
+    if (artAsleep[art] != 0)
+        return;
+    const int jStart = artJointStart[art], jEnd = artJointStart[art + 1];
+    const float invDt = 1.0f / P.dt;
+    // Spatial acceleration about the articulation origin from the solved joint accelerations;
+    // the velocity-product terms are in the bias.
+    for (int j = jStart; j < jEnd; ++j) {
+        const int parent = jointParent[j], child = jointChild[j];
+        float3 linear = parent >= 0 ? bodies[6 * parent + 4].xyz : float3(0);
+        float3 angular = parent >= 0 ? bodies[6 * parent + 5].xyz : float3(0);
+        for (int d = jointQdStart[j]; d < jointQdStart[j + 1]; ++d) {
+            const float qdd = (solvedVelocity[d] - qdWork[d]) * invDt;
+            const device float* S = jointS + 6 * d;
+            linear += float3(S[0], S[1], S[2]) * qdd;
+            angular += float3(S[3], S[4], S[5]) * qdd;
+        }
+        bodies[6 * child + 4] = float4(linear, 0);
+        bodies[6 * child + 5] = float4(angular, 0);
+    }
+    // Each body's own load at its COM. Children no longer need their parent's acceleration.
+    for (int j = jStart; j < jEnd; ++j) {
+        const int child = jointChild[j];
+        device float4* body = bodies + 6 * child;
+        const float3 com = body[2].xyz, alpha = body[5].xyz;
+        const float4 rotation = body[3];
+        const float3 inertial = qrot(rotation, bodyInertia[child].xyz * qrot(qconj(rotation), alpha));
+        body[4] = float4(body[0].w * (body[4].xyz + cross(alpha, com)) + body[0].xyz, 0);
+        body[5] = float4(body[1].w * inertial + body[1].xyz, 0);
+    }
+    // Contact rows of this world that act on this articulation's bodies.
+    const int world = artWorld[art];
+    const float3 origin = artOrigin[art].xyz;
+    const device SteelObservedRow* observed = steel_observed_rows(P, rowBlockMeta);
+    const int first = world * MAX_ROWS, count = min(rowCount[world], MAX_ROWS);
+    for (int i = 0; i < count; ++i) {
+        const int r = first + i;
+        if (!steel_body_load_row(rowType[r]) || rowLambda[r] == 0)
+            continue;
+        const SteelObservedRow row = observed[r];
+        for (int side = 0; side < 2; ++side) {
+            // Body b is the child of joint b (SteelMetalSolver bodyJoint).
+            const int body = side == 0 ? row.ids.x : row.ids.y;
+            if (body < 0 || jointArticulation[body] != int(art))
+                continue;
+            // The row acts along `direction` on A at pointA and opposite on B at pointB.
+            const float3 load = (side == 0 ? 1.0f : -1.0f) * (rowLambda[r] * invDt) * row.direction.xyz;
+            device float4* target = bodies + 6 * body;
+            if (row.ids.w != 0) {
+                target[5] -= float4(load, 0);
+                continue;
+            }
+            const float3 lever = (side == 0 ? row.pointA.xyz : row.pointB.xyz) - origin - target[2].xyz;
+            target[4] -= float4(load, 0);
+            target[5] -= float4(cross(lever, load), 0);
+        }
+    }
+    // Children first: publish each subtree's load and move it to the parent's COM.
+    for (int j = jEnd - 1; j >= jStart; --j) {
+        const int parent = jointParent[j], child = jointChild[j];
+        const float3 force = bodies[6 * child + 4].xyz, torque = bodies[6 * child + 5].xyz;
+        device float* out = parentForce + 6 * child;
+        for (int k = 0; k < 3; ++k) {
+            out[k] = force[k];
+            out[3 + k] = torque[k];
+        }
+        if (parent >= 0) {
+            const float3 lever = bodies[6 * child + 2].xyz - bodies[6 * parent + 2].xyz;
+            bodies[6 * parent + 4] += float4(force, 0);
+            bodies[6 * parent + 5] += float4(torque + cross(lever, force), 0);
+        }
+    }
+}
+#endif
 
 #if STEEL_HAS_CONTACT_TREE
 // Direct hard-contact tree arithmetic and component certification.

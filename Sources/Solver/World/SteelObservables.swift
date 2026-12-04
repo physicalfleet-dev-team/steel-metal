@@ -137,6 +137,26 @@ extension SteelMetalSolver {
         return live + Array(repeating: SteelSpatialForce(), count: stream.records.count - live.count)
     }
 
+    /// Newton's `body_parent_f` of the last completed substep: the wrench each body receives
+    /// from its parent through its inbound joint, in body order (world-major). The force is in
+    /// world axes and the torque is about the body's centre of mass. It is the inverse dynamics
+    /// of the solved motion (acceleration from the velocities the dynamics started from, after
+    /// velocity-limit prescaling) less gravity, body wrenches and the solved contact impulses / dt
+    /// on the body's subtree; drives, limits and other joint-space rows enter through the
+    /// acceleration. Sleeping articulations keep their last values. Empty unless
+    /// `.bodyParentForce` was selected at construction.
+    public func bodyParentForces() -> [SteelSpatialForce] {
+        guard let bBodyParentForce else { return [] }
+        let values = bBodyParentForce.contents().assumingMemoryBound(to: Float.self)
+        return (0..<model.bodyCount).map { body in
+            let w = values + 6 * body
+            return SteelSpatialForce(force: F3(w[0], w[1], w[2]), torque: F3(w[3], w[4], w[5]))
+        }
+    }
+
+    /// The shared buffer behind `bodyParentForces()`: six floats per body, force then torque.
+    public var bodyParentForceBuffer: MTLBuffer? { bBodyParentForce }
+
     func invalidateObservations(worlds: some Sequence<Int>) {
         guard let bObservationTime else { return }
         let dt = bObservationTime.contents().assumingMemoryBound(to: Float.self)
@@ -170,4 +190,14 @@ extension SteelResidentSolver {
         try synchronize()
         return solver.contactForces()
     }
+
+    /// `SteelMetalSolver.bodyParentForces()` after the submitted steps complete.
+    public func bodyParentForces() throws -> [SteelSpatialForce] {
+        try synchronize()
+        return solver.bodyParentForces()
+    }
+
+    /// Stable shared view of `bodyParentForces()`, written by each step; nil unless requested.
+    /// Observe the ownership rules for outputs.
+    public var bodyParentForceBuffer: MTLBuffer? { solver.bodyParentForceBuffer }
 }

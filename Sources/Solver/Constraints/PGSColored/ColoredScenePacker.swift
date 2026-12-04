@@ -217,6 +217,9 @@ public enum ColoredScenePacker {
             throw ColoredSceneError.unsupported("disabling an articulation tree joint")
         }
         if let reason = options.contactPreparationError { throw ColoredSceneError.unsupported(reason) }
+        guard !options.observables.contains(.bodyParentForce) else {
+            throw ColoredSceneError.unsupported("body_parent_f; use the serial solver")
+        }
         let bodyCount = input.bodies.count, jointCount = joints.count
         let substeps = input.substeps, iterations = input.iterations
         guard substeps <= Capacity.substeps else {

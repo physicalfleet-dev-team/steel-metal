@@ -259,9 +259,10 @@ CONTACT_RESPONSE = {"immediate": 0, "propagation": 1, "scene": 2, "auto": 3}
 PRESET = {"default": 0, "newton": 1, "scene": 2}
 FAILURE_POLICY = {"raise": 0, "isolate": 1, "reset": 2}
 BUFFER = {"joint_q": 0, "joint_qd": 1, "target_pos": 2, "target_vel": 3, "joint_torque": 4,
-          "body_position": 5, "body_rotation": 6, "body_wrench": 7}
+          "body_position": 5, "body_rotation": 6, "body_wrench": 7, "body_parent_f": 8}
 INPUTS = ("target_pos", "target_vel", "joint_torque", "body_wrench")
 STATE_CURRENT, STATE_RESET = 0, 1
+OBSERVE = {"contact_f": 1, "body_parent_f": 2}  # steel_sim_desc.observables bits
 WORLD_FAILED, WORLD_LAST_CAPACITY, WORLD_LAST_NON_FINITE, WORLD_LAST_CONTACTS = 1, 2, 4, 8
 
 

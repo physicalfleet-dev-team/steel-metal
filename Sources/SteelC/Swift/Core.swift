@@ -904,6 +904,9 @@ final class SteelSimulation {
                 desc.friction_law != STEEL_FRICTION_MATERIAL,
                 desc.link_mass_scale == nil, desc.link_friction == nil, desc.drive_gain_scale == nil
             else { throw Self.unsupportedColored("the requested simulation configuration") }
+            guard !options.observables.contains(.bodyParentForce) else {
+                throw Self.unsupportedColored("body_parent_f")
+            }
             var defaults = steel_sim_desc()
             steel_sim_desc_init(&defaults)
             guard desc.max_rows_per_world == defaults.max_rows_per_world,
@@ -1148,6 +1151,11 @@ final class SteelSimulation {
         case STEEL_BUFFER_JOINT_TORQUE: return (buffers.inputs, 2 * dofBlock, [worlds, dofsPerWorld], true)
         case STEEL_BUFFER_BODY_POSITION: return (buffers.xyz, 0, [worlds, linksPerWorld, 4], false)
         case STEEL_BUFFER_BODY_ROTATION: return (buffers.xyzw, 0, [worlds, linksPerWorld, 4], false)
+        case STEEL_BUFFER_BODY_PARENT_F:
+            guard observables.contains(.bodyParentForce), let buffer = try resident.bodyParentForceBuffer else {
+                throw SteelCError.invalid("body_parent_f was not requested at construction")
+            }
+            return (buffer, 0, [worlds, linksPerWorld, 6], false)
         default: throw SteelCError.invalid("unknown buffer id \(id)")
         }
     }

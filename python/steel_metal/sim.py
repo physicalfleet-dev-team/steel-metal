@@ -296,10 +296,10 @@ class Sim:
                 raise InvalidArgumentError("sleep_steps must be in [1, 4294967295]")
             desc.sleep_steps = int(sleep_steps)
         names = {observables} if isinstance(observables, str) else set(observables)
-        unknown = names - {"contact_f", "body_awake"}
+        unknown = names - {"contact_f", "body_awake", "body_parent_f"}
         if unknown:
             raise InvalidArgumentError(f"unknown observables: {sorted(unknown)}")
-        desc.observables = int("contact_f" in names)
+        desc.observables = sum(bit for name, bit in native.OBSERVE.items() if name in names)
         desc.friction_law = native.FRICTION_LAW[friction_law]
         desc.dt = float(dt)
         desc.contact_response = native.CONTACT_RESPONSE[contact_response]
@@ -402,6 +402,8 @@ class Sim:
         self.shapes_per_world = int(info.shapes_per_world)
         self.contact_pipeline = native.CONTACT_NAMES[int(info.contact_pipeline)]
         self._buffers = {name: Buffer(self, name) for name in self.OUTPUTS + self.INPUTS if name != "body_wrench"}
+        if "body_parent_f" in names:
+            self._buffers["body_parent_f"] = Buffer(self, "body_parent_f")
         layouts = []
         for index in range(self.links_per_world):
             out = native.LinkInfo()
@@ -1021,6 +1023,22 @@ class Sim:
         """
         rows = self.contact_forces
         return np.concatenate((rows["force"], rows["torque"]), axis=1)
+
+    @property
+    def body_parent_f(self) -> Buffer:
+        """Incoming parent-joint wrenches of the latest substep [worlds, links_per_world, 6] (output).
+
+        Newton's ``body_parent_f``: the wrench each link receives from its parent (or the world)
+        through its joint. Force xyz [N] then torque xyz [N m] about the link's center of mass,
+        world axes. It is the inverse dynamics of the solved motion less gravity, ``body_wrench``
+        and the solved contact forces on the link's subtree; drives, limits and joint torques act
+        through the motion. A sleeping link keeps its last value. Request it with
+        ``observables="body_parent_f"`` (serial solver, ``preset="newton"``).
+        """
+        self._check_open()
+        if "body_parent_f" not in self._buffers:
+            raise InvalidArgumentError("body_parent_f was not requested at construction")
+        return self._buffers["body_parent_f"]
 
     @property
     def body_awake(self) -> np.ndarray:
