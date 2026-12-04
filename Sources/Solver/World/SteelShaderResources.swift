@@ -127,14 +127,12 @@ public enum SteelShaderResources {
     /// configuration does not compile again. Libraries are immutable and may
     /// be shared by any number of solvers.
     static func library(device: MTLDevice, source: String, options: MTLCompileOptions?) throws -> MTLLibrary {
+        let options = options ?? MTLCompileOptions()
+        options.requireMetal31()
         var key = "\(device.registryID)"
-        if let options {
-            let macros = (options.preprocessorMacros ?? [:]).map { "\($0.key)=\($0.value)" }.sorted()
-            key += "|\(options.fastMathEnabled)|\(options.languageVersion.rawValue)|" + macros.joined(separator: ",")
-            if #available(macOS 15.0, iOS 18.0, *) { key += "|\(options.mathMode.rawValue)" }
-        } else {
-            key += "|default"
-        }
+        let macros = (options.preprocessorMacros ?? [:]).map { "\($0.key)=\($0.value)" }.sorted()
+        key += "|\(options.fastMathEnabled)|\(options.languageVersion.rawValue)|" + macros.joined(separator: ",")
+        if #available(macOS 15.0, iOS 18.0, *) { key += "|\(options.mathMode.rawValue)" }
         key += "|" + source
         libraryLock.lock()
         if let cached = libraries[key] {

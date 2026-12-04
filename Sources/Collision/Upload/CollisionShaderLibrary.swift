@@ -104,6 +104,7 @@ final class CollisionShaderLibrary {
             + (try text(Self.pairLibraryFiles.compactMap { name in urls.first { $0.lastPathComponent == name } }))
             + layout
         let options = MTLCompileOptions()
+        options.requireMetal31()
         if #available(macOS 15.0, iOS 18.0, *) {
             options.mathMode = .fast
         } else {
