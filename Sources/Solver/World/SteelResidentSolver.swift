@@ -777,14 +777,9 @@ public final class SteelResidentSolver {
         return key
     }
 
-    /// Contact history in link frames and the warm starts built on it.
-    private var contactHistory: [SteelResidentSegment] {
-        let names: Set = [
-            "warm pairs", "friction anchors", "staged contacts", "occupied pair slots", "row impulses",
-            "position impulses", "Newton friction patches", "compound friction patches", "Newton warm contact normals",
-        ]
-        return ops.history.filter { names.contains($0.name) }
-    }
+    /// Contact history in link frames and the warm starts built on it, as marked where the
+    /// segments are defined.
+    private var contactHistory: [SteelResidentSegment] { ops.history.filter(\.linkFrameHistory) }
 
     /// History copied into `targets` was built from the models in `keys` (one per target). Model
     /// edits can leave worlds with different mass properties or link frames: contact history,

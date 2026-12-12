@@ -165,6 +165,9 @@ struct SteelResidentSegment {
     var record = 0, field = 0, aux = 0
     /// Template kind only: the source buffer, same layout as `buffer`.
     var source: MTLBuffer?
+    /// Contact history kept in body frames, or warm starts built on it: a world whose compiled
+    /// link frames differ from those the history was built in must not reuse it.
+    var linkFrameHistory = false
 }
 
 /// Matches `ResidentSegment` in steel_resident.metal.
@@ -250,22 +253,24 @@ final class SteelResidentWorldOps {
 
         let warmPairs = S(
             name: "warm pairs", buffer: solver.bWarmStore, base: 0,
-            stride: pairs * warmRows, width: pairs * warmRows)
+            stride: pairs * warmRows, width: pairs * warmRows, linkFrameHistory: true)
         let warmClosures = S(
             name: "warm closures", buffer: solver.bWarmStore,
             base: solver.warmPairCapacity * warmRows, stride: closures * 6, width: closures * 6)
         let anchors = S(
             name: "friction anchors", buffer: solver.bPatchFrictionAnchor, base: 0,
             stride: pairs * anchorWords, width: pairs * anchorWords,
-            kind: .anchor, record: anchorWords, field: 16)
-        let rowLambda = S(name: "row impulses", buffer: solver.bRowLambda, base: 0, stride: rows, width: rows)
+            kind: .anchor, record: anchorWords, field: 16, linkFrameHistory: true)
+        let rowLambda = S(
+            name: "row impulses", buffer: solver.bRowLambda, base: 0, stride: rows, width: rows,
+            linkFrameHistory: true)
         let positionLambda = S(
             name: "position impulses", buffer: solver.bPositionLambda, base: 0,
-            stride: rows, width: rows)
+            stride: rows, width: rows, linkFrameHistory: true)
         let stagedWords = solver.bStaged.length / max(solver.warmPairCapacity, 1) / 4
         let staged = S(
             name: "staged contacts", buffer: solver.bStaged, base: 0,
-            stride: pairs * stagedWords, width: pairs * stagedWords)
+            stride: pairs * stagedWords, width: pairs * stagedWords, linkFrameHistory: true)
         let closureRecords = solver.bModel["closures"]!
         // Word 4 of a closure: threshold, include-linear, broken, armature;
         // word 5's w is the compiled "starts released" flag.
@@ -281,24 +286,27 @@ final class SteelResidentWorldOps {
         if solver.options.frictionModel != .steelMetal && solver.options.frictionAnchorBeta > 0 {
             let record = SteelMetalSolver.frictionPatchPairStride / 4
             newtonHistory.append(S(name: "Newton friction patches", buffer: solver.bFrictionPatches, base: 0,
-                                   stride: pairs * record, width: pairs * record, kind: .anchor, record: record, field: 16))
+                                   stride: pairs * record, width: pairs * record, kind: .anchor, record: record, field: 16,
+                                   linkFrameHistory: true))
         }
         if let saved = solver.compoundPatches?.history {
             let record = SteelMetalSolver.CompoundPatches.savedStride / 4
             let width = solver.capacity.maxContactPairsPerWorld * record
             newtonHistory.append(S(name: "compound friction patches", buffer: saved, base: 0,
-                                   stride: width, width: width, kind: .anchor, record: record, field: 28))
+                                   stride: width, width: width, kind: .anchor, record: record, field: 28,
+                                   linkFrameHistory: true))
         }
         if let normals = solver.bNewtonWarmNormals {
             let width = pairs * SteelMetalSolver.slotsPerPair * 4
-            newtonHistory.append(S(name: "Newton warm contact normals", buffer: normals, base: 0, stride: width, width: width))
+            newtonHistory.append(S(name: "Newton warm contact normals", buffer: normals, base: 0, stride: width, width: width,
+                                   linkFrameHistory: true))
         }
         var clearList = newtonHistory + [warmPairs, warmClosures, anchors, rowLambda, positionLambda, rearm] + sleeping
         if let preparation {
             clearList.append(
                 S(
                     name: "occupied pair slots", buffer: preparation.occupied, base: 0,
-                    stride: pairs, width: pairs))
+                    stride: pairs, width: pairs, linkFrameHistory: true))
         } else {
             clearList.append(staged)
         }
