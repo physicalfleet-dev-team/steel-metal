@@ -257,18 +257,6 @@ extension SteelModel {
         }
     }
 
-    fileprivate func checkedSpecialization(_ edited: Self) throws -> Self {
-        if !kineticFlowsDisabled {
-            guard freeRotationFlows == edited.freeRotationFlows,
-                  centroidalTranslationFlows == edited.centroidalTranslationFlows,
-                  scalarKineticArticulations == edited.scalarKineticArticulations,
-                  SteelLinkedFlow.eligibility(self) == SteelLinkedFlow.eligibility(edited) else {
-                throw SteelConfigurationError.unsupported("model update changes the compiled kinetic flow")
-            }
-        }
-        return edited
-    }
-
     fileprivate func replacingDOFs(_ dofs: [Int], _ update: SteelJointDOFUpdate) throws -> Self {
         try update.validate()
         guard dofs.allSatisfy({ armature.indices.contains($0) }) else {
@@ -293,7 +281,7 @@ extension SteelModel {
             if let v = update.stiffness { edited.targetKe[d] = v }
             if let v = update.damping { edited.targetKd[d] = v }
         }
-        return try checkedSpecialization(edited)
+        return edited
     }
 
     fileprivate func replacingFrames(_ bodies: [Int], _ update: SteelLinkFrameUpdate) throws -> Self {
@@ -306,7 +294,7 @@ extension SteelModel {
             if let p = update.parent { edited.jointXp[j] = p }
             if let c = update.child { edited.jointXc[j] = c }
         }
-        return try checkedSpecialization(edited)
+        return edited
     }
 
     fileprivate func replacingBodyInertia(_ bodies: [Int], mass: Float, inertia: F3) throws -> Self {
@@ -319,7 +307,7 @@ extension SteelModel {
             edited.bodyMass[b] = mass
             edited.bodyInertia[b] = inertia
         }
-        return try checkedSpecialization(edited)
+        return edited
     }
 
     /// `update` applied to `bodies`, whose compiled frames have the orientations `frames` in the
@@ -385,7 +373,7 @@ extension SteelModel {
             for (k, pose) in saved.parents { edited.jointXp[k] = next.toPrincipal(pose) }
             rotated.append(b)
         }
-        return (try checkedSpecialization(edited), principal?.rotationFloat, rotated, kept)
+        return (edited, principal?.rotationFloat, rotated, kept)
     }
 }
 
@@ -518,8 +506,9 @@ extension SteelCPUSolver {
     }
 
     private func finishModelEdit(_ edit: SteelLiveModelEdit, bodies: [Int]) {
-        edit.finish(refreshMass: invalidateMassMatrix, invalidate: {
-            invalidateContactHistory($0, worlds: Set(bodies.map { Int(model.bodyWorld[$0]) }))
+        let worlds = Set(bodies.map { Int(model.bodyWorld[$0]) })
+        edit.finish(refreshMass: { invalidateMassMatrix(worlds: worlds) }, invalidate: {
+            invalidateContactHistory($0, worlds: worlds)
         }, wake: {})
     }
 
@@ -670,8 +659,9 @@ extension SteelMetalSolver {
     }
 
     private func finishModelEdit(_ edit: SteelLiveModelEdit, bodies: [Int]) {
-        edit.finish(refreshMass: invalidateMassMatrix, invalidate: {
-            invalidateContactHistory($0, worlds: Set(bodies.map { Int(model.bodyWorld[$0]) }))
+        let worlds = Set(bodies.map { Int(model.bodyWorld[$0]) })
+        edit.finish(refreshMass: { invalidateMassMatrix(worlds: worlds) }, invalidate: {
+            invalidateContactHistory($0, worlds: worlds)
         }, wake: { wake(bodies: bodies, holdSteps: 1) })
     }
 

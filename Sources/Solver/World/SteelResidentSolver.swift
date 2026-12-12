@@ -546,9 +546,7 @@ public final class SteelResidentSolver {
 
     private func afterWrite(restored worlds: [Int]) {
         for w in worlds { failed[w] = false }
-        // Every step refreshes the factor at the default interval; a longer
-        // interval refreshes all worlds at the next step (Newton's rule).
-        if options.massMatrixInterval > 1 { solver.invalidateMassMatrix() }
+        solver.invalidateMassMatrix(worlds: Set(worlds))
     }
 
     private func clearAllHistory() throws {
@@ -598,8 +596,7 @@ public final class SteelResidentSolver {
 
     /// Newton's `SolverSteel.reset(state, world_mask)`: clear the solver
     /// history of the selected worlds (warm starts, friction anchors, staged
-    /// contacts, row impulses, closure fracture, integrator step
-    /// control) and leave every state alone.
+    /// contacts, row impulses, closure fracture) and leave every state alone.
     public func resetHistory(worldMask: [Bool]) throws {
         try checkUsable("history reset")
         let worlds = try worlds(fromMask: worldMask)
@@ -614,7 +611,7 @@ public final class SteelResidentSolver {
             encoder.endEncoding()
         }
         clearConstraintFlags(worlds, global: global)
-        if options.massMatrixInterval > 1 { solver.invalidateMassMatrix() }
+        solver.invalidateMassMatrix(worlds: Set(worlds))
     }
 
     /// Write q (and qd; nil means zero) of `worlds` from compact rows: row i
@@ -747,11 +744,12 @@ public final class SteelResidentSolver {
     }
 
     /// History copied into `targets` was built from the models in `keys` (one per target). Model
-    /// edits can leave worlds with different mass properties or link frames: a copied mass factor
-    /// is then refreshed at the next step, and contact history, kept in link frames, is cleared.
+    /// edits can leave worlds with different mass properties or link frames: contact history,
+    /// kept in link frames, is cleared here, and the targets whose mass properties differ are
+    /// returned so the caller refreshes their copied mass factor at the next step.
     private func encodeModelMismatch(
         _ targets: [Int], keys: [SteelWorldModelKey], into encoder: MTLComputeCommandEncoder
-    ) throws -> Bool {
+    ) throws -> [Int] {
         let current = targets.map(modelKey)
         let turned = zip(targets, zip(keys, current)).filter { $0.1.0.frames != $0.1.1.frames }.map(\.0)
         if !turned.isEmpty {
@@ -759,7 +757,7 @@ public final class SteelResidentSolver {
                 contactHistory, mask: try maskBuffer(turned), worlds: model.worldCount,
                 stamp: solver.stepCounter, consumeMask: false, into: encoder)
         }
-        return zip(keys, current).contains { $0.mass != $1.mass }
+        return zip(targets, zip(keys, current)).filter { $0.1.0.mass != $0.1.1.mass }.map(\.0)
     }
 
     /// Configure a scratch batch for signed support translations and incident velocities.
@@ -788,8 +786,8 @@ public final class SteelResidentSolver {
     /// is left as is. Controls and reset templates are not copied; a failed
     /// source makes its targets failed. A target whose mass properties differ
     /// from the source's after per-world model edits refreshes its mass factor
-    /// at the next step (with `massMatrixInterval > 1`, every world does), and
-    /// one whose link frames differ starts with cleared contact history.
+    /// at the next step, and one whose link frames differ starts with cleared
+    /// contact history.
     public func branch(from source: Int, to targets: [Int]) throws {
         try checkUsable("branch")
         let segments = try carriedSegments("branching")
@@ -799,20 +797,21 @@ public final class SteelResidentSolver {
         guard !targets.isEmpty else { return }
         let sources = try indexBuffer(Array(repeating: source, count: targets.count), "branch source")
         let destinations = try indexBuffer(targets, "branch targets")
-        var refreshMass = false
+        var massChanged: [Int] = []
         try submit { command in
             let encoder = try computeEncoder(command)
             ops.encodeCopy(
                 ops.worldToWorld(segments), buffers: segments.map(\.buffer), rows: targets.count,
                 sourceWorlds: sources, targetWorlds: destinations, delta: 0, into: encoder)
-            refreshMass = try encodeModelMismatch(
+            massChanged = try encodeModelMismatch(
                 targets, keys: Array(repeating: modelKey(source), count: targets.count), into: encoder)
             encodePoses(into: encoder)
             encoder.endEncoding()
         }
         solver.invalidateObservations(worlds: targets)
         for w in targets { failed[w] = failed[source] }
-        if refreshMass && options.massMatrixInterval > 1 { solver.invalidateMassMatrix() }
+        let stale = solver.pendingMassWorlds.contains(source) ? targets : massChanged
+        solver.invalidateMassMatrix(worlds: Set(stale))
     }
 
     /// Capture the complete state of `worlds` (all worlds when nil) into
@@ -842,7 +841,9 @@ public final class SteelResidentSolver {
         }
         return SteelResidentSnapshot(
             worlds: worlds, step: solver.stepCounter, time: solver.simulationTime, owner: ObjectIdentifier(self),
-            buffers: buffers, failed: worlds.map { failed[$0] }, modelKeys: worlds.map(modelKey))
+            buffers: buffers, failed: worlds.map { failed[$0] },
+            pendingMassRows: Set(worlds.indices.filter { solver.massFactorTimeStep == nil || solver.pendingMassWorlds.contains(worlds[$0]) }),
+            modelKeys: worlds.map(modelKey))
     }
 
     /// Write a snapshot back: row i into `worlds[i]` (default: the worlds it
@@ -850,8 +851,8 @@ public final class SteelResidentSolver {
     /// of worlds. History stamps are shifted by the steps taken since the
     /// capture, so a restored world replays bitwise what followed the
     /// snapshot. With `massMatrixInterval > 1` that holds only when the shift
-    /// is a multiple of the interval; otherwise every world refreshes its mass
-    /// factor at the next step. The same refresh follows when a target's mass
+    /// is a multiple of the interval; otherwise each restored world refreshes its mass
+    /// factor at the next step. The same refresh follows for a target whose mass
     /// properties differ from those its snapshot row was taken with, and a
     /// target whose link frames differ gets cleared contact history (see `branch`).
     public func restore(_ snapshot: SteelResidentSnapshot, worlds: [Int]? = nil) throws {
@@ -874,14 +875,14 @@ public final class SteelResidentSolver {
         let delta = solver.stepCounter - snapshot.step
         let sources = try indexBuffer(rows, "snapshot rows")
         let destinations = try indexBuffer(targets, "restore worlds")
-        var refreshMass = false
+        var massChanged: [Int] = []
         try submit { command in
             let encoder = try computeEncoder(command)
             ops.encodeCopy(
                 ops.fromCompact(segments, snapshot.buffers),
                 buffers: segments.map(\.buffer) + snapshot.buffers, rows: targets.count,
                 sourceWorlds: sources, targetWorlds: destinations, delta: delta, into: encoder)
-            refreshMass = try encodeModelMismatch(targets, keys: rows.map { snapshot.modelKeys[$0] }, into: encoder)
+            massChanged = try encodeModelMismatch(targets, keys: rows.map { snapshot.modelKeys[$0] }, into: encoder)
             encodePoses(into: encoder, time: restoreTime)
             encoder.endEncoding()
         }
@@ -889,7 +890,13 @@ public final class SteelResidentSolver {
         solver.invalidateObservations(worlds: targets)
         for (w, row) in zip(targets, rows) { failed[w] = snapshot.failed[row] }
         let interval = max(options.massMatrixInterval, 1)
-        if interval > 1 && (delta % interval != 0 || refreshMass) { solver.invalidateMassMatrix() }
+        if interval > 1 {
+            let changed = Set(massChanged)
+            let stale = targets.indices.filter {
+                delta % interval != 0 || snapshot.pendingMassRows.contains(rows[$0]) || changed.contains(targets[$0])
+            }
+            solver.invalidateMassMatrix(worlds: Set(stale.map { targets[$0] }))
+        }
     }
 
     // MARK: - Runs
@@ -1010,6 +1017,7 @@ public final class SteelResidentSolver {
         if SteelGPUDebugLabels.enabled { realCommand.label = "steel run: \(steps) substeps" }
         try producer?.reserveRigidEncoding(into: command)
         let oldCounter = solver.stepCounter, oldFactorTimeStep = solver.massFactorTimeStep
+        let oldPendingMassWorlds = solver.pendingMassWorlds
         let oldTime = solver.simulationTime
         let state = self.state
         let sampler = profileNextStep ? try SteelStageSampler(device: device) : nil
@@ -1141,6 +1149,7 @@ public final class SteelResidentSolver {
             solver.stepCounter = oldCounter
             solver.simulationTime = oldTime
             solver.massFactorTimeStep = oldFactorTimeStep
+            solver.pendingMassWorlds = oldPendingMassWorlds
             throw error  // unsubmitted command is discarded; state/history unchanged
         }
         if let completionEvent { realCommand.encodeSignalEvent(completionEvent, value: UInt64(solver.stepCounter)) }
