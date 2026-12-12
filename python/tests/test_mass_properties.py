@@ -343,3 +343,30 @@ def test_a_tape_raises_when_its_probe_link_turns_in_only_some_worlds():
             sim.backward_tape(probes)
         sim.backward_tape().step(1)
         assert not np.array_equal(sim.joint_q.numpy(), q)
+
+
+@pytest.mark.parametrize("change", ["edit", "branch", "restore"])
+def test_changing_one_world_leaves_a_moving_neighbour_bitwise_unchanged(tmp_path, change):
+    # With a mass-factor interval of 12, a change to world 1 in the middle of an interval refreshes
+    # world 1's factor only: the driven arms in worlds 0 and 2 keep stepping bitwise as in a batch
+    # where world 1 was left alone. Branch and restore copy world 2 (MIDDLE) onto world 1 (PAYLOAD).
+    kw = dict(dt=0.005, update_mass_matrix_interval=12)
+    base = load(tmp_path, "base", arm(MIDDLE))
+    with sm.Sim(base, 3, **kw) as sim, sm.Sim(base, 3, **kw) as control:
+        if change != "edit":
+            for s in (sim, control):
+                edit(s, 1, PAYLOAD, world=1)
+        np.testing.assert_array_equal(rollout(sim, 3, None, ARM_TARGETS), rollout(control, 3, None, ARM_TARGETS))
+        snapshot = sim.snapshot([2])
+        np.testing.assert_array_equal(rollout(sim, 2, None, ARM_TARGETS), rollout(control, 2, None, ARM_TARGETS))
+        if change == "edit":
+            edit(sim, 1, PAYLOAD, world=1)
+        elif change == "branch":
+            sim.branch(2, [1])
+        else:
+            sim.restore(snapshot, [1])
+        a, b = rollout(sim, 30, None, ARM_TARGETS), rollout(control, 30, None, ARM_TARGETS)
+        assert np.abs(a[:, 0] - a[0, 0]).max() > 1e-2  # the neighbour is moving
+        np.testing.assert_array_equal(a[:, [0, 2]], b[:, [0, 2]])
+        assert np.abs(a[:, 1] - b[:, 1]).max() > 1e-3
+
