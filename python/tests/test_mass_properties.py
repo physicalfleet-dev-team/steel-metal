@@ -370,3 +370,43 @@ def test_changing_one_world_leaves_a_moving_neighbour_bitwise_unchanged(tmp_path
         np.testing.assert_array_equal(a[:, [0, 2]], b[:, [0, 2]])
         assert np.abs(a[:, 1] - b[:, 1]).max() > 1e-3
 
+
+def same_rotation(a, b, atol):
+    # Unit quaternions q and -q are the same rotation.
+    a, b = np.asarray(a).reshape(-1, 4), np.asarray(b).reshape(-1, 4)
+    np.testing.assert_allclose(np.abs((a * b).sum(axis=1)), 1.0, rtol=0, atol=atol)
+
+
+def test_body_rotation_reports_the_link_frame_after_a_per_world_tensor_edit(tmp_path):
+    # The same pose reads the same in every world, whatever tensor a world's link carries, and
+    # the COM edit does not move the reported link origin.
+    with sm.Sim(load(tmp_path, "diagonal", free_body(DIAGONAL)), 2) as sim:
+        sim.set_body_mass_properties(0, mass=2.0, com=TILTED[1], inertia=np.array(TILTED[2], np.float32), world=1)
+        q, rotations = sim.joint_q.numpy(), sim.body_rotation.numpy()[:, 0]
+        np.testing.assert_array_equal(q[1], q[0])
+        np.testing.assert_allclose(rotations[1], rotations[0], rtol=0, atol=1e-6)
+        np.testing.assert_allclose(rotations, [[0, 0, 0, 1]] * 2, rtol=0, atol=1e-6)
+        np.testing.assert_array_equal(sim.body_position.numpy()[1], sim.body_position.numpy()[0])
+
+
+@pytest.mark.parametrize("solve_mode", ["serial", "colored"])
+def test_body_rotation_of_a_tumbling_body_is_its_link_orientation(tmp_path, solve_mode):
+    # A free body's link orientation is its joint quaternion. An edited tensor and one loaded from
+    # the file both put the body on tilted principal axes; body_rotation still reports the link.
+    kw = dict(solve_mode=solve_mode, dt=0.005)
+    with sm.Sim(load(tmp_path, "ref", free_body(TILTED)), 2, **kw) as loaded:
+        sims = [loaded]
+        if solve_mode == "serial":
+            sims.append(sm.Sim(load(tmp_path, "base", free_body(DIAGONAL)), 2, **kw))
+            edit(sims[1], 0, TILTED)
+        try:
+            for sim in sims:
+                sim.set_state(np.tile(FREE_STATE[0], 2), np.tile(FREE_STATE[1], 2))
+                for _ in range(3):
+                    sim.step(20)
+                    same_rotation(sim.body_rotation.numpy()[:, 0], sim.joint_q.numpy()[:, 3:7], 2e-6)
+            if len(sims) == 2:
+                np.testing.assert_array_equal(sims[1].body_rotation.numpy(), loaded.body_rotation.numpy())
+        finally:
+            for sim in sims[1:]:
+                sim.close()

@@ -992,22 +992,23 @@ final class SteelSimulation {
                 let pipeline = try SteelCollisionPipeline(
                     binding: binding, model: model, linkFriction: linkFriction, device: device,
                     contactPairBudget: collisionPairBudget)
-                backend = .serial(
-                    try SteelResidentSolver(
-                        model: model, initialState: SteelState(model: model),
-                        producer: pipeline.producer, bodyTargets: pipeline.bodyTargets,
-                        worldOrigins: binding.worldOrigins, options: options, capacity: capacity,
-                        configuration: configuration, failurePolicy: policy),
-                    contacts: steel_contacts(STEEL_CONTACTS_PIPELINE))
+                let solver = try SteelResidentSolver(
+                    model: model, initialState: SteelState(model: model),
+                    producer: pipeline.producer, bodyTargets: pipeline.bodyTargets,
+                    worldOrigins: binding.worldOrigins, options: options, capacity: capacity,
+                    configuration: configuration, failurePolicy: policy)
+                try solver.setLinkFrames(compiled.principalRotation)
+                backend = .serial(solver, contacts: steel_contacts(STEEL_CONTACTS_PIPELINE))
             } else {
                 guard collisionPairBudget == nil else {
                     throw SteelCError.invalid("collision_pair_budget requires the collision pipeline")
                 }
-                backend = .serial(
-                    try SteelResidentSolver(
-                        model: model, initialState: SteelState(model: model), options: options,
-                        capacity: capacity, configuration: configuration,
-                        failurePolicy: policy, device: device), contacts: steel_contacts(STEEL_CONTACTS_BUILT_IN))
+                let solver = try SteelResidentSolver(
+                    model: model, initialState: SteelState(model: model), options: options,
+                    capacity: capacity, configuration: configuration,
+                    failurePolicy: policy, device: device)
+                try solver.setLinkFrames(compiled.principalRotation)
+                backend = .serial(solver, contacts: steel_contacts(STEEL_CONTACTS_BUILT_IN))
             }
             links = builder.links
             shapeLinks = builder.shapeLinks
@@ -1156,7 +1157,7 @@ final class SteelSimulation {
             )
         } else {
             let state = try resident.state
-            buffers = (state.coordinates, state.velocities, state.controls, state.bodyPositions, state.bodyRotations)
+            buffers = (state.coordinates, state.velocities, state.controls, state.bodyPositions, state.linkRotations)
         }
         let dofBlock = worlds * dofsPerWorld * 4
         if id == STEEL_BUFFER_BODY_WRENCH {
@@ -1502,6 +1503,8 @@ final class SteelSimulation {
         for b in bodies { principalRotation[b] = frame }
         // Tape contact anchors are kept in link frames; tapes move their probes at the next recording.
         if !turned.isEmpty { invalidateAnchors(in: turned.map { $0 / linksPerWorld }) }
+        // body_rotation keeps reporting the authored link frame.
+        if !turned.isEmpty { try resident.setLinkFrames(principalRotation) }
     }
 
     private var currentGravity: [SIMD3<Float>] = []

@@ -38,6 +38,7 @@ public enum SteelContactCadence: Equatable, Sendable {
 /// | `controls` | three blocks of `[worlds, dofsPerWorld]`: drive position target, drive velocity target, joint force | the caller |
 /// | `bodyTransforms` | `[worlds, bodiesPerWorld, 8]`: position xyz, 0, rotation xyzw (body frame in world) | the solver |
 /// | `bodyPositions`, `bodyRotations` | `[worlds, bodiesPerWorld, 4]`: position xyz, 0; rotation xyzw (renderer layout) | the solver |
+/// | `linkRotations` | `[worlds, bodiesPerWorld, 4]`: rotation xyzw of each body's authored link frame (see `setLinkFrames`) | the solver |
 /// | `resetCoordinates`, `resetVelocities` | as q and qd: the per-world reset templates | the solver |
 ///
 /// Ownership rules:
@@ -50,12 +51,12 @@ public enum SteelContactCadence: Equatable, Sendable {
 ///   the state and write `controls` (and a reset mask); the host must not
 ///   touch the memory until the call returns.
 /// - After every call that returns (and after init), `bodyTransforms`,
-///   `bodyPositions` and `bodyRotations` are the forward kinematics of
-///   `coordinates`. When a run throws, q and qd hold
+///   `bodyPositions`, `bodyRotations` and `linkRotations` are the forward
+///   kinematics of `coordinates`. When a run throws, q and qd hold
 ///   what the GPU produced (the failed state of a failed run).
 public struct SteelResidentState {
     public let coordinates, velocities, controls, bodyTransforms: MTLBuffer
-    public let bodyPositions, bodyRotations: MTLBuffer
+    public let bodyPositions, bodyRotations, linkRotations: MTLBuffer
     public let resetCoordinates, resetVelocities: MTLBuffer
     public let coordinatesPerWorld, dofsPerWorld, bodiesPerWorld, worldCount: Int
 }
@@ -105,6 +106,10 @@ public final class SteelResidentSolver {
     /// Publishes motion to the producer (or, built-in, the body poses).
     private let publication: SteelDeviceMotionPublication
     private let bodyPositions, bodyRotations: MTLBuffer
+    /// `bodyRotations` in the authored link frames, and the per-body turn from the compiled
+    /// frame to the link frame (nil while every body is compiled in its link frame).
+    private let linkRotations: MTLBuffer
+    private var linkFrames: MTLBuffer?
     private let ops: SteelResidentWorldOps
     private let resetQ, resetQd: MTLBuffer
     private let quaternionStarts: MTLBuffer
@@ -263,6 +268,7 @@ public final class SteelResidentSolver {
         }
         bodyPositions = try zeros(model.bodyCount * 16, "body positions")
         bodyRotations = try zeros(model.bodyCount * 16, "body rotations")
+        linkRotations = try zeros(model.bodyCount * 16, "link rotations")
         if let producer {
             let target = try producer.prepareRigidMotionTarget()
             let bodyTargets = bodyTargets ?? []
@@ -311,6 +317,7 @@ public final class SteelResidentSolver {
         SteelResidentState(
             coordinates: solver.bQ, velocities: solver.bQd, controls: solver.bControls,
             bodyTransforms: solver.bBodyQ, bodyPositions: bodyPositions, bodyRotations: bodyRotations,
+            linkRotations: linkRotations,
             resetCoordinates: resetQ, resetVelocities: resetQd,
             coordinatesPerWorld: model.coordCount / model.worldCount,
             dofsPerWorld: model.dofCount / model.worldCount,
@@ -489,6 +496,42 @@ public final class SteelResidentSolver {
     private func encodePoses(into encoder: MTLComputeCommandEncoder, time: Double? = nil) {
         publication.encode(into: encoder, time: time ?? solver.simulationTime,
             localPoses: producer == nil ? nil : (bodyPositions, bodyRotations))
+        var shape = SIMD2<UInt32>(UInt32(model.bodyCount), linkFrames == nil ? 0 : 1)
+        encoder.setComputePipelineState(solver.publishLinkRotations)
+        encoder.setBuffer(bodyRotations, offset: 0, index: 0)
+        encoder.setBuffer(linkFrames ?? bodyRotations, offset: 0, index: 1)
+        encoder.setBuffer(linkRotations, offset: 0, index: 2)
+        encoder.setBytes(&shape, length: MemoryLayout<SIMD2<UInt32>>.stride, index: 3)
+        solver.dispatch(encoder, solver.publishLinkRotations, threads: model.bodyCount)
+    }
+
+    /// Orient `linkRotations` in the authored link frames. `principalRotations[b]` is the
+    /// orientation of body b's compiled frame in its link frame (`CompiledScene.principalRotation`,
+    /// as turned by later mass-property edits); empty means every body is compiled in its link
+    /// frame. Republishes the poses.
+    public func setLinkFrames(_ principalRotations: [Quat]) throws {
+        try checkUsable("link frames")
+        guard principalRotations.isEmpty || principalRotations.count == model.bodyCount else {
+            throw SteelConfigurationError.unsupported("link frames need one rotation per body")
+        }
+        let identity = SIMD4<Float>(0, 0, 0, 1)
+        if principalRotations.allSatisfy({ $0.vector == identity }) {
+            linkFrames = nil
+        } else {
+            let inverse = principalRotations.map { $0.inverse.vector }
+            guard let buffer = inverse.withUnsafeBytes({
+                device.makeBuffer(bytes: $0.baseAddress!, length: $0.count, options: .storageModeShared)
+            }) else {
+                throw SteelMetalRunError.scratchAllocationFailed(name: "link frames", bytes: inverse.count * 16)
+            }
+            buffer.label = "Steel resident link frames"
+            linkFrames = buffer
+        }
+        try submit { command in
+            let encoder = try computeEncoder(command)
+            encodePoses(into: encoder)
+            encoder.endEncoding()
+        }
     }
 
     private func computeEncoder(_ command: MTLCommandBuffer) throws -> MTLComputeCommandEncoder {

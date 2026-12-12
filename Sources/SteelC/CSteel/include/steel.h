@@ -495,7 +495,10 @@ enum {
        model order (articulation by articulation, parents first). */
     STEEL_BUFFER_BODY_POSITION = 5,
     /* output [worlds, links_per_world, 4]: each link's orientation, a unit
-       quaternion (x, y, z, w). Same layout as the renderer's pose buffers. */
+       quaternion (x, y, z, w), in the frame the link was authored in, as
+       Newton's body_q: whatever the link's inertia tensor, and after
+       steel_sim_set_body_mass_properties edits, the same pose reads the same
+       in every world. Same layout as the renderer's pose buffers. */
     STEEL_BUFFER_BODY_ROTATION = 6,
     /* input [worlds, links_per_world, 6]: world force xyz [N] and torque xyz
        about the body centre of mass [N m]. Held until overwritten. */
@@ -588,7 +591,7 @@ steel_status steel_sim_set_body_inertia(steel_sim* sim, int32_t world, uint32_t 
  * current value; at least one is required. The link frame is the one the model was authored in
  * (steel_link_desc, or the file a model was loaded from). Like loading a model with these values, a
  * tensor turns the link's compiled body frame onto its principal axes: when they change, the link's
- * joint frames and COM follow, STEEL_BUFFER_BODY_ROTATION then reports the new frame, and the link
+ * joint frames and COM follow (STEEL_BUFFER_BODY_ROTATION still reports the link frame), and the link
  * may carry a sphere, a capsule turned about its axis or no shape (UNSUPPORTED otherwise, and with
  * loop closures). world = -1 edits every replica. Keeps live state (joint_q, joint_qd; a free root's
  * linear velocity is its COM's) and time; clears the edited worlds' contact warm starts. With

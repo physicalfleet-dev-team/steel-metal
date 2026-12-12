@@ -530,7 +530,11 @@ class Sim:
 
     @property
     def body_rotation(self) -> Buffer:
-        """[worlds, links, 4]: each link's orientation as a unit quaternion (x, y, z, w) (output)."""
+        """[worlds, links, 4]: each link's orientation as a unit quaternion (x, y, z, w) (output).
+
+        The orientation is that of the frame the link was authored in, as Newton's ``body_q``,
+        whatever its inertia tensor, also after ``set_body_mass_properties`` turns the link's
+        principal axes in some worlds."""
         return self._buffers["body_rotation"]
 
     @property
@@ -633,8 +637,9 @@ class Sim:
         ``com`` (3,) is in the link frame the model was authored in, and ``inertia`` (3, 3) is the
         symmetric positive-definite tensor about the COM in that frame. Omitted values persist.
         As when loading a model with these values, the tensor's principal axes become the link's
-        body frame: when they change, its joint frames and COM follow and ``body_rotation`` then
-        reports the new frame. ``set_body_inertia`` instead sets moments along the current axes.
+        body frame: when they change, its joint frames and COM follow, and ``body_rotation`` keeps
+        reporting the authored link frame. ``set_body_inertia`` instead sets moments along the
+        current axes.
         With no world index every replica receives the change. Joint state, controls and time
         persist; contact warm starts of the edited worlds are cleared. With
         ``update_mass_matrix_interval`` > 1 the edited worlds refresh their mass factor at the

@@ -10,7 +10,7 @@ Build a model with `sm.Model` and `sm.Link`, use a helper such as `sm.free_box()
 | --- | --- | --- |
 | `joint_q` | (worlds, coordinates) | Joint positions. A free joint uses position xyz and quaternion xyzw. |
 | `joint_qd` | (worlds, DOFs) | Generalized velocities. A free joint has six DOFs. |
-| `body_position`, `body_rotation` | (worlds, links, 4) | World-space body poses. Read the first three position elements and all four quaternion elements. |
+| `body_position`, `body_rotation` | (worlds, links, 4) | World-space link poses in the frames the links were authored in, as Newton's `body_q`, whatever their inertia tensors. Read the first three position elements and all four quaternion elements. |
 | `target_pos`, `target_vel`, `joint_torque` | (worlds, DOFs) | Writable control inputs. Joint targets use DOF layout even when coordinate counts differ. |
 | `body_parent_f` | (worlds, links, 6) | With `observables="body_parent_f"`: the wrench each link receives from its parent through its joint in the last substep, Newton's `body_parent_f`. Force xyz [N], then torque xyz [N·m] about the link's center of mass, in world axes. |
 

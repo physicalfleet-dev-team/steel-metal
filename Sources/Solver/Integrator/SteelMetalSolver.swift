@@ -173,6 +173,7 @@ public final class SteelMetalSolver {
     var bDeviceContactParams: MTLBuffer?
     let publishMotion: MTLComputePipelineState
     let publishPrescribedMotion: MTLComputePipelineState?
+    let publishLinkRotations: MTLComputePipelineState
     let dynamics: MTLComputePipelineState
     struct MassFactorDispatch {
         let pipeline: MTLComputePipelineState
@@ -776,6 +777,7 @@ public final class SteelMetalSolver {
         publishMotion = try pipeline("steel_publish_motion")
         updateSleep = try pipeline("steel_update_sleep")
         publishPrescribedMotion = model.kinematicRotations.isEmpty ? nil : try pipeline("steel_publish_prescribed_motion")
+        publishLinkRotations = try pipeline("steel_publish_link_rotations")
         dynamics = try pipeline("steel_dynamics")
         parentWrenches = observables.contains(.bodyParentForce) ? try pipeline("steel_parent_wrenches") : nil
         groupedMassFactor = groupedArticulations.isEmpty ? nil : try MassFactorDispatch(
