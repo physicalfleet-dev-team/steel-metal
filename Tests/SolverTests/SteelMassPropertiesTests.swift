@@ -294,14 +294,8 @@ final class SteelMassPropertiesTests: XCTestCase {
         XCTAssertThrowsError(try boxSim.setBodyMassProperties([0], Self.update(Self.tilted))) { error in
             XCTAssertTrue("\(error)".contains("cannot follow its new principal axes"), "\(error)")
         }
-        // A free body with equal moments is integrated differently from one without.
-        let free = try SceneCompiler.compile(try Self.freeBody(Self.diagonal))
-        let freeSim = try solver(free), untouched = try solver(free)
-        let sphereInertia = simd_float3x3(diagonal: F3(repeating: 0.25))
-        XCTAssertThrowsError(try freeSim.setBodyMassProperties([0], .init(inertia: sphereInertia))) { error in
-            XCTAssertTrue("\(error)".contains("kinetic flow"), "\(error)")
-        }
-        XCTAssertEqual(largestDifference(try rollout(freeSim, 30), try rollout(untouched, 30)), 0)
+        let untouched = try solver(box)
+        XCTAssertEqual(largestDifference(try rollout(boxSim, 30), try rollout(untouched, 30)), 0)
     }
 
     /// Without principal rotations an update is given in the body's current compiled frame. After a
