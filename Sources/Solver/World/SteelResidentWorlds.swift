@@ -165,6 +165,8 @@ struct SteelResidentSegment {
     var record = 0, field = 0, aux = 0
     /// Template kind only: the source buffer, same layout as `buffer`.
     var source: MTLBuffer?
+    /// Nonzero when records are laid out slot-major (`slot * slotStride + word`).
+    var slotStride: Int = 0
     /// Contact history kept in body frames, or warm starts built on it: a world whose compiled
     /// link frames differ from those the history was built in must not reuse it.
     var linkFrameHistory = false
@@ -251,16 +253,22 @@ final class SteelResidentWorldOps {
         ]
         .filter { $0.width > 0 }
 
+        let sparseWarm = solver.usesSparseWarmStore
         let warmPairs = S(
             name: "warm pairs", buffer: solver.bWarmStore, base: 0,
-            stride: pairs * warmRows, width: pairs * warmRows, linkFrameHistory: true)
+            stride: sparseWarm ? warmRows : pairs * warmRows, width: pairs * warmRows,
+            record: sparseWarm ? warmRows : 0,
+            slotStride: sparseWarm ? worlds * warmRows : 0, linkFrameHistory: true)
         let warmClosures = S(
             name: "warm closures", buffer: solver.bWarmStore,
             base: solver.warmPairCapacity * warmRows, stride: closures * 6, width: closures * 6)
-        let anchors = S(
-            name: "friction anchors", buffer: solver.bPatchFrictionAnchor, base: 0,
-            stride: pairs * anchorWords, width: pairs * anchorWords,
-            kind: .anchor, record: anchorWords, field: 16, linkFrameHistory: true)
+        let steelAnchors: [S] = solver.options.frictionModel == .steelMetal ? [
+            S(
+                name: "friction anchors", buffer: solver.bPatchFrictionAnchor, base: 0,
+                stride: sparseWarm ? anchorWords : pairs * anchorWords, width: pairs * anchorWords,
+                kind: .anchor, record: anchorWords, field: 16,
+                slotStride: sparseWarm ? worlds * anchorWords : 0, linkFrameHistory: true)
+        ] : []
         let rowLambda = S(
             name: "row impulses", buffer: solver.bRowLambda, base: 0, stride: rows, width: rows,
             linkFrameHistory: true)
@@ -283,25 +291,34 @@ final class SteelResidentWorldOps {
             S(name: "asleep", buffer: solver.bArtAsleep, base: 0, stride: arts, width: arts),
         ]
         var newtonHistory: [S] = []
+        let sparseSlots = solver.usesSparsePairSlots
         if solver.options.frictionModel != .steelMetal && solver.options.frictionAnchorBeta > 0 {
             let record = SteelMetalSolver.frictionPatchPairStride / 4
             newtonHistory.append(S(name: "Newton friction patches", buffer: solver.bFrictionPatches, base: 0,
-                                   stride: pairs * record, width: pairs * record, kind: .anchor, record: record, field: 16,
+                                   stride: sparseSlots ? record : pairs * record, width: pairs * record,
+                                   kind: .anchor, record: record, field: 16,
+                                   slotStride: sparseSlots ? worlds * record : 0,
                                    linkFrameHistory: true))
         }
         if let saved = solver.compoundPatches?.history {
             let record = SteelMetalSolver.CompoundPatches.savedStride / 4
             let width = solver.capacity.maxContactPairsPerWorld * record
             newtonHistory.append(S(name: "compound friction patches", buffer: saved, base: 0,
-                                   stride: width, width: width, kind: .anchor, record: record, field: 28,
+                                   stride: sparseSlots ? record : width, width: width,
+                                   kind: .anchor, record: record, field: 28,
+                                   slotStride: sparseSlots ? worlds * record : 0,
                                    linkFrameHistory: true))
         }
         if let normals = solver.bNewtonWarmNormals {
-            let width = pairs * SteelMetalSolver.slotsPerPair * 4
-            newtonHistory.append(S(name: "Newton warm contact normals", buffer: normals, base: 0, stride: width, width: width,
+            let record = SteelMetalSolver.slotsPerPair * 4
+            let width = pairs * record
+            newtonHistory.append(S(name: "Newton warm contact normals", buffer: normals, base: 0,
+                                   stride: sparseSlots ? record : width, width: width,
+                                   record: sparseSlots ? record : 0,
+                                   slotStride: sparseSlots ? worlds * record : 0,
                                    linkFrameHistory: true))
         }
-        var clearList = newtonHistory + [warmPairs, warmClosures, anchors, rowLambda, positionLambda, rearm] + sleeping
+        var clearList = newtonHistory + [warmPairs, warmClosures] + steelAnchors + [rowLambda, positionLambda, rearm] + sleeping
         if let preparation {
             clearList.append(
                 S(
@@ -333,22 +350,24 @@ final class SteelResidentWorldOps {
             extra += [
                 S(name: "occupied pair slots", buffer: preparation.occupied, base: 0, stride: pairs, width: pairs),
                 S(name: "pair keys", buffer: preparation.keys, base: 0, stride: pairs * 2, width: pairs * 2),
-                S(name: "pair features", buffer: preparation.features, base: 0, stride: pairs * 8, width: pairs * 8),
+                S(name: "pair features", buffer: preparation.features, base: 0,
+                  stride: sparseSlots ? 8 : pairs * 8, width: pairs * 8,
+                  record: sparseSlots ? 8 : 0, slotStride: sparseSlots ? worlds * 8 : 0),
                 S(name: "reserved pair slots", buffer: preparation.reserved, base: 0, stride: pairs, width: pairs),
                 // Word 1 of each world's (lookup epoch, high-water mark): the
                 // epoch tags that world's own scratch table and stays.
                 S(name: "pair high-water mark", buffer: preparation.historyState, base: 1, stride: 2, width: 1),
             ]
         } else {
-            extra += [
-                staged,
-                S(
+            extra += [staged]
+            if solver.options.frictionModel == .steelMetal {
+                extra.append(S(
                     name: "patch support", buffer: solver.bPatchSupport, base: 0,
                     stride: pairs * SteelMetalSolver.slotsPerPair * 2,
-                    width: pairs * SteelMetalSolver.slotsPerPair * 2),
-            ]
+                    width: pairs * SteelMetalSolver.slotsPerPair * 2))
+            }
         }
-        carried = (newtonHistory + [warmPairs, warmClosures, anchors, rowLambda, positionLambda] + sleeping + extra
+        carried = (newtonHistory + [warmPairs, warmClosures] + steelAnchors + [rowLambda, positionLambda] + sleeping + extra
             + outputs)
             .filter { $0.width > 0 }
 
@@ -367,15 +386,21 @@ final class SteelResidentWorldOps {
     private static func gpu(
         _ s: SteelResidentSegment, target: MTLBuffer? = nil, targetBase: Int? = nil,
         targetStride: Int? = nil, source: MTLBuffer? = nil, sourceBase: Int? = nil,
-        sourceStride: Int? = nil
+        sourceStride: Int? = nil, targetSlotMajor: Bool = true, sourceSlotMajor: Bool = true
     ) -> SteelResidentSegmentGPU {
         let t = target ?? s.buffer, src = source ?? s.source ?? s.buffer
+        var pad: UInt32 = 0
+        if s.slotStride > 0 {
+            pad = UInt32(s.slotStride)
+            if targetSlotMajor { pad |= 0x80000000 }
+            if sourceSlotMajor { pad |= 0x40000000 }
+        }
         return SteelResidentSegmentGPU(
             target: t.gpuAddress, source: src.gpuAddress,
             targetBase: UInt32(targetBase ?? s.base), targetStride: UInt32(targetStride ?? s.stride),
             sourceBase: UInt32(sourceBase ?? s.base), sourceStride: UInt32(sourceStride ?? s.stride),
             width: UInt32(s.width), kind: s.kind.rawValue, record: UInt32(s.record),
-            field: UInt32(s.field), aux: UInt32(s.aux), pad: 0)
+            field: UInt32(s.field), aux: UInt32(s.aux), pad: pad)
     }
 
     // Metal's inline buffer limit is 4 KiB. Reduced body slots add segments
@@ -456,7 +481,9 @@ final class SteelResidentWorldOps {
 
     /// Solver worlds -> compact rows of `buffers[i]` (one per segment).
     func toCompact(_ segments: [SteelResidentSegment], _ buffers: [MTLBuffer]) -> [SteelResidentSegmentGPU] {
-        zip(segments, buffers).map { Self.gpu($0, target: $1, targetBase: 0, targetStride: $0.width) }
+        zip(segments, buffers).map {
+            Self.gpu($0, target: $1, targetBase: 0, targetStride: $0.width, targetSlotMajor: false, sourceSlotMajor: true)
+        }
     }
 
     /// Compact rows of `buffers[i]` -> solver worlds.
@@ -467,7 +494,7 @@ final class SteelResidentWorldOps {
         zip(segments, buffers).enumerated().map { index, pair in
             Self.gpu(
                 pair.0, source: pair.1, sourceBase: sourceBase?[index] ?? 0,
-                sourceStride: sourceStride ?? pair.0.width)
+                sourceStride: sourceStride ?? pair.0.width, targetSlotMajor: true, sourceSlotMajor: false)
         }
     }
 
