@@ -1178,6 +1178,8 @@ public final class SteelResidentSolver {
             solver.stepCounter = oldCounter + startStep
             solver.simulationTime = oldTime + Double(startStep) * Double(dt)
             solver.massFactorTimeStep = startStep == 0 ? oldFactorTimeStep : dt
+            // Setting the time step drops the pending per-world refreshes; the first step still owes them.
+            if startStep == 0 { solver.pendingMassWorlds = oldPendingMassWorlds }
             guard let realCommand = solver.queue.makeCommandBuffer() else {
                 throw SteelMetalRunError.commandBufferUnavailable
             }

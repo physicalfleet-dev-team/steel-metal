@@ -3039,6 +3039,7 @@ public final class SteelMetalSolver {
         }
         let savedStepCounter = stepCounter
         let savedMassFactorTimeStep = massFactorTimeStep
+        let savedPendingMassWorlds = pendingMassWorlds
         let savedSimulationTime = simulationTime
         var startStep = 0
         while startStep < steps || (steps == 0 && startStep == 0) {
@@ -3047,6 +3048,8 @@ public final class SteelMetalSolver {
             clearSparseGrowDemand()
             stepCounter = savedStepCounter + startStep
             massFactorTimeStep = startStep == 0 ? savedMassFactorTimeStep : dt
+            // Setting the time step drops the pending per-world refreshes; the first step still owes them.
+            if startStep == 0 { pendingMassWorlds = savedPendingMassWorlds }
             simulationTime = savedSimulationTime + Double(startStep) * Double(dt)
             guard let realCommand = queue.makeCommandBuffer() else {
                 throw SteelMetalRunError.commandBufferUnavailable

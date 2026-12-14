@@ -252,6 +252,23 @@ def hinge():
         sm.Link(joint="revolute", axis=(0, 1, 0), mass=1.0, inertia=(1.0, 1.0, 1.0), angular_damping=0.)])
 
 
+@pytest.mark.parametrize("edit_inertia", [
+    lambda sim, w: sim.set_body_inertia(0, mass=1.0, inertia=(2.0, 2.0, 2.0), world=w),
+    lambda sim, w: sim.set_body_mass_properties(0, com=(1.0, 0, 0), world=w),
+], ids=["set_body_inertia", "set_body_mass_properties"])
+def test_an_edit_in_the_middle_of_an_interval_refreshes_the_edited_worlds_at_the_next_step(edit_inertia):
+    # Both edits double the moment about the axis of worlds 1-3 one step into a 12-step interval:
+    # 1 N m for 0.01 s then turns them at 0.005 rad/s, and the unedited world 0 at 0.01 rad/s.
+    with sm.Sim(hinge(), 4, dt=0.001, update_mass_matrix_interval=12) as sim:
+        sim.step(1)
+        for world in (1, 2, 3):
+            edit_inertia(sim, world)
+        sim.step(10, joint_torque=np.ones((4, 1), np.float32))
+        qd = sim.joint_qd.numpy()[:, 0]
+    assert qd[0] == pytest.approx(0.01, rel=1e-4)
+    np.testing.assert_allclose(qd[1:], 0.005, rtol=1e-4)
+
+
 @pytest.mark.parametrize("copy", ["branch", "restore"])
 def test_copied_history_refreshes_the_mass_factor_of_an_edited_world(copy):
     # Worlds 1-3 carry their COM 1 m off the axis (2 kg m^2 about it), world 0 on it (1 kg m^2).
