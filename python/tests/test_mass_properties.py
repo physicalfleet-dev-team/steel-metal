@@ -10,6 +10,7 @@ import numpy as np
 import pytest
 
 import steel_metal as sm
+from steel_metal.backward_tape import BackwardTape
 
 TILTED = (2.0, (0.125, -0.25, 0.0625), [[0.5, 0.0625, -0.03125], [0.0625, 0.375, 0.015625], [-0.03125, 0.015625, 0.25]])
 SKEWED = (1.5, (-0.0625, 0.125, 0.25), [[0.25, -0.125, 0.0625], [-0.125, 0.5, 0.03125], [0.0625, 0.03125, 0.375]])
@@ -285,6 +286,47 @@ def test_copied_history_keeps_the_cadence_when_the_worlds_match():
         q, qd = sim.joint_q.numpy(), sim.joint_qd.numpy()
     np.testing.assert_array_equal(q[1:], q[[0, 0]])
     np.testing.assert_array_equal(qd[1:], qd[[0, 0]])
+
+
+def test_a_tape_spanning_an_edit_records_the_edited_model_but_cannot_chain_across_it(tmp_path):
+    # A sliding sphere whose tensor turns its link frame in world 1 only. Tapes keep nothing in link
+    # frames, so a tape made before the edit records and differentiates as one made after it. Any
+    # edit clears world 1's contact warm starts (and a turn its friction anchors), so the tapes
+    # before and after it no longer form one rollout: chaining them raises instead of carrying
+    # stale impulse and anchor gradients, also when only the mass and centre of mass change.
+    geom = '<geom type="sphere" size="0.1" friction="0.5"/>'
+    base = load(tmp_path, "base", free_body(BALL, -9.81, geom))
+    kw = dict(solve_mode="serial", contacts="auto", dt=0.005, iterations=64)
+    sliding = (np.tile([0, 0, 0.0995, 0, 0, 0, 1], 2).astype(np.float32),
+               np.tile([0.5, 0, 0, 0, 0, 2.0], 2).astype(np.float32))
+    seed_q = np.tile(np.array([0.3, -0.2, 0.1, 0.05, -0.04, 0.02], np.float32), (2, 1))
+    seed_qd = np.tile(np.array([1.0, 0.5, -0.25, 0.1, 0.2, -0.3], np.float32), (2, 1))
+    with sm.Sim(base, 2, **kw) as reused, sm.Sim(base, 2, **kw) as fresh, sm.Sim(base, 2, **kw) as untouched, \
+            sm.Sim(base, 2, **kw) as massed:
+        tapes = {}
+        for name, sim in (("reused", reused), ("fresh", fresh), ("untouched", untouched), ("massed", massed)):
+            tapes[name] = [sim.backward_tape()] + ([sim.backward_tape()] if name != "fresh" else [])
+            sim.set_state(*sliding)
+            tapes[name][0].step(1)
+        for sim in (reused, fresh):
+            edit(sim, 0, TILTED_BALL, world=1)
+        massed.set_body_mass_properties(0, mass=2.5, com=(0.01, 0.0, 0.0), world=1)
+        tapes["fresh"].append(fresh.backward_tape())
+        for name in tapes:
+            tapes[name][1].step(1)
+        np.testing.assert_array_equal(reused.joint_q.numpy(), fresh.joint_q.numpy())
+        np.testing.assert_array_equal(reused.joint_qd.numpy(), fresh.joint_qd.numpy())
+        a = tapes["reused"][1].backward(seed_q, seed_qd)
+        b = tapes["fresh"][1].backward(seed_q, seed_qd)
+        for key in a:
+            assert np.all(np.isfinite(a[key])), key
+            np.testing.assert_array_equal(a[key], b[key], err_msg=key)
+        assert np.abs(a["qd"][1] - a["qd"][0]).max() > 1e-3
+
+        BackwardTape.backward_sequence(tapes["untouched"], seed_q, seed_qd)
+        for name in ("reused", "fresh", "massed"):
+            with pytest.raises(sm.UnsupportedModelError, match="consecutive endpoint tapes"):
+                BackwardTape.backward_sequence(tapes[name], seed_q, seed_qd)
 
 
 @pytest.mark.parametrize("change", ["edit", "branch", "restore"])

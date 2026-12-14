@@ -1352,13 +1352,15 @@ final class SteelSimulation {
         }
         let bodies = (world.map { [$0] } ?? Array(0..<worlds)).map { $0 * linksPerWorld + body }
         let frames = bodies.map { principalRotation.isEmpty ? identity : principalRotation[$0] }
-        guard let frame = try resident.setBodyMassProperties(bodies, update, principalRotations: frames),
+        let edited = try resident.setBodyMassProperties(bodies, update, principalRotations: frames)
+        // The edit clears the worlds' contact warm starts, and a turned frame their friction anchors,
+        // so a reverse cursor must not carry impulse or anchor gradients across it.
+        invalidateEndpoints(in: bodies.map { $0 / linksPerWorld })
+        guard let frame = edited,
               !(principalRotation.isEmpty && frame.vector == identity.vector) else { return }
         if principalRotation.isEmpty { principalRotation = Array(repeating: identity, count: worlds * linksPerWorld) }
         let turned = bodies.filter { principalRotation[$0].vector != frame.vector }
         for b in bodies { principalRotation[b] = frame }
-        // Endpoint tapes carry friction anchors in link frames.
-        if !turned.isEmpty { invalidateEndpoints(in: turned.map { $0 / linksPerWorld }) }
         // body_rotation keeps reporting the authored link frame.
         if !turned.isEmpty { try resident.setLinkFrames(principalRotation) }
     }
