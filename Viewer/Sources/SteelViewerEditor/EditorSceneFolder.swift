@@ -35,13 +35,16 @@ extension EditorScene {
             try json.write(to: staging.appendingPathComponent(entity.id.uuidString + ".json"))
             try fm.removeItem(at: temporary)
         }
-        if entities.contains(where: { $0.catalogSource == SO101Assets.upstreamModel }) {
-            let notices = staging.appendingPathComponent("ThirdPartyNotices/SO101")
+        for assets in [CatalogRobotAssets.so101, .g1]
+        where entities.contains(where: { $0.catalogSource == assets.upstreamModel }) {
+            let notices = staging.appendingPathComponent("ThirdPartyNotices/" + assets.name)
             try fm.createDirectory(at: notices, withIntermediateDirectories: true)
-            for (name, ext, destination) in [("SO101", "md", "SOURCE.md"), ("SO101-LICENSE", "txt", "LICENSE")] {
+            for (name, ext, destination) in [
+                (assets.name, "md", "SOURCE.md"), (assets.name + "-LICENSE", "txt", "LICENSE"),
+            ] {
                 guard let source = Bundle.module.url(forResource: name, withExtension: ext, subdirectory: "Robots")
                 else {
-                    throw ViewerError.load("The bundled SO-101 notice is missing: \(name).\(ext).")
+                    throw ViewerError.load("The bundled \(assets.name) notice is missing: \(name).\(ext).")
                 }
                 try fm.copyItem(at: source, to: notices.appendingPathComponent(destination))
             }

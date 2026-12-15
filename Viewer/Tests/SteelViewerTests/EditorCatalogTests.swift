@@ -14,6 +14,9 @@ final class EditorCatalogTests: XCTestCase {
         var options = MJCFImporter.Options()
         options.base = .fixed
         XCTAssertEqual(catalog.robots.first?.id, EditorCatalog.so101.id)
+        let humanoid = try XCTUnwrap(catalog.robots.first { $0.name == "Unitree G1" })
+        XCTAssertEqual(humanoid.id, CatalogRobotAssets.g1.upstreamModel)
+        XCTAssertEqual(humanoid.assets?.fixedBase, false)
         for robot in catalog.robots where robot.url.isFileURL {
             let scene = try MJCFImporter(options: options).load(robot.url).scene
             XCTAssertFalse(scene.bodies.isEmpty, robot.name)
@@ -26,22 +29,22 @@ final class EditorCatalogTests: XCTestCase {
         let hashes = ["assets/part.stl": "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"]
         let path = directory.appendingPathComponent("assets/part.stl")
         do {
-            try await SO101Assets.prepare(directory: directory, hashes: hashes) { _ in Data("wrong".utf8) }
+            try await CatalogRobotAssets.so101.prepare(directory: directory, hashes: hashes) { _ in Data("wrong".utf8) }
             XCTFail("Expected a checksum error")
         } catch {
             XCTAssertFalse(FileManager.default.fileExists(atPath: path.path))
         }
         let valid = Data("abc".utf8)
-        try await SO101Assets.prepare(directory: directory, hashes: hashes) { source in
+        try await CatalogRobotAssets.so101.prepare(directory: directory, hashes: hashes) { source in
             XCTAssertTrue(source.path.hasSuffix("/Simulation/SO101/assets/part.stl"))
             return valid
         }
-        try await SO101Assets.prepare(directory: directory, hashes: hashes) { _ in
+        try await CatalogRobotAssets.so101.prepare(directory: directory, hashes: hashes) { _ in
             XCTFail("A valid cached model should work offline")
             throw URLError(.notConnectedToInternet)
         }
         try Data("bad".utf8).write(to: path)
-        try await SO101Assets.prepare(directory: directory, hashes: hashes) { _ in valid }
+        try await CatalogRobotAssets.so101.prepare(directory: directory, hashes: hashes) { _ in valid }
         XCTAssertEqual(try Data(contentsOf: path), valid)
     }
 

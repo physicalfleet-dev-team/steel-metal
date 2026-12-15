@@ -21,6 +21,7 @@ public enum SceneEditorWindow {
 struct EditorView: View {
     @ObservedObject var editor: SceneEditor
     @ViewState var catalog: EditorCatalog
+    @ViewState private var hasUnappliedChanges = false
     @ViewState private var confirmsNewScene = false
     @ViewState private var operation: String?
     @ViewState private var operationTask: Task<Void, Never>?
@@ -63,7 +64,13 @@ struct EditorView: View {
             .padding(10)
             Divider()
             if let preview = editor.preview {
-                ViewerView(model: preview)
+                HStack(spacing: 0) {
+                    if let controls = editor.jointControls {
+                        RobotJointPanel(controls: controls)
+                        Divider()
+                    }
+                    ViewerView(model: preview)
+                }
             } else {
                 HStack(spacing: 0) {
                     if !editor.scene.isEmpty {
@@ -78,7 +85,7 @@ struct EditorView: View {
                             .accessibilityLabel("Scene items")
                             .listStyle(.sidebar)
                             .onDeleteCommand(perform: deleteSelection)
-                            if let id = editor.selectedID, editor.scene.entity(id)?.kind != .table {
+                            if editor.selectedID != nil {
                                 Divider()
                                 SelectionInspector(editor: editor).padding(10)
                             }
@@ -103,7 +110,28 @@ struct EditorView: View {
                     }
                 }
             }
+            if !editor.scene.isEmpty || editor.savedFolder != nil {
+                HStack {
+                    if hasUnappliedChanges {
+                        Label("Unapplied changes", systemImage: "pencil")
+                    } else {
+                        Label("Saved to scene", systemImage: "checkmark.circle")
+                    }
+                    Spacer()
+                    switch editor.saveStatus {
+                    case .saved(let folder):
+                        Text("Saved to " + folder.lastPathComponent).help(folder.path)
+                    case .modified where editor.savedFolder != nil:
+                        Text("Folder copy needs updating")
+                    default:
+                        Text("Session only · Save As… to keep")
+                    }
+                }
+                .font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                .padding(.horizontal, 10).padding(.vertical, 4)
+            }
         }
+        .onPreferenceChange(UnappliedTransformPreference.self) { hasUnappliedChanges = $0 }
         .frame(minWidth: 790, minHeight: 480)
         .disabled(operation != nil)
         .overlay {
@@ -149,11 +177,10 @@ struct EditorView: View {
 
     private func loadRobot(_ robot: EditorCatalog.Robot) {
         perform("Loading \(robot.name)…") {
-            let url = try await robot.resolvedURL()
-            let asset = try await Task.detached(priority: .userInitiated) { try SceneEditor.importRobot(at: url) }.value
+            let asset = try await robot.load()
             try Task.checkCancellation()
             try editor.addRobot(
-                asset, name: robot.name, catalogSource: robot.id == EditorCatalog.so101.id ? robot.id : nil)
+                asset, name: robot.name, catalogSource: robot.assets?.upstreamModel)
             catalog.remember(robot)
         }
     }
@@ -165,10 +192,7 @@ struct EditorView: View {
         panel.nameFieldStringValue = "Untitled Scene"
         panel.canCreateDirectories = true
         guard panel.runModal() == .OK, let url = panel.url else { return }
-        let authored = editor.scene
-        perform("Saving scene…") {
-            try await Task.detached(priority: .userInitiated) { try authored.save(to: url) }.value
-        }
+        perform("Saving scene…") { try await editor.saveScene(to: url) }
     }
 
     private func openScene() {
@@ -188,7 +212,7 @@ struct EditorView: View {
         perform("Opening scene…") {
             let loaded = try await Task.detached(priority: .userInitiated) { try EditorScene.load(from: url) }.value
             try Task.checkCancellation()
-            try editor.openScene(loaded)
+            try editor.openScene(loaded, from: url)
         }
     }
 

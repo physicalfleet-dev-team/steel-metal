@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 Skild AI and the Steel contributors
 // SPDX-License-Identifier: Apache-2.0
 
+import Assets
 import Foundation
 import SteelViewer
 
@@ -8,15 +9,25 @@ struct EditorCatalog {
     struct Robot: Identifiable {
         let name: String
         let url: URL
+        let assets: CatalogRobotAssets?
         let preferredModel: URL?
         var id: URL { url.isFileURL ? url.standardizedFileURL : url }
 
         func resolvedURL() async throws -> URL {
-            if id == EditorCatalog.so101.id { return try await SO101Assets.modelURL(preferred: preferredModel) }
+            if let assets { return try await assets.modelURL(preferred: preferredModel) }
             return url
         }
 
-        init(name: String, url: URL, preferredModel: URL? = nil) {
+        func load() async throws -> ImportedAsset {
+            let file = try await resolvedURL()
+            let fixed = assets?.fixedBase ?? true
+            return try await Task.detached(priority: .userInitiated) {
+                try SceneEditor.importRobot(at: file, fixedBase: fixed)
+            }.value
+        }
+
+        init(name: String, url: URL, assets: CatalogRobotAssets? = nil, preferredModel: URL? = nil) {
+            self.assets = assets
             self.preferredModel = preferredModel
             self.name = name
             self.url = url
@@ -33,7 +44,8 @@ struct EditorCatalog {
         var id: String { name }
     }
 
-    static let so101 = Robot(name: "SO-101", url: SO101Assets.upstreamModel)
+    static let so101 = Robot(name: "SO-101", url: CatalogRobotAssets.so101.upstreamModel, assets: .so101)
+    static let g1 = Robot(name: "Unitree G1", url: CatalogRobotAssets.g1.upstreamModel, assets: .g1)
     static let table = Object(name: "Table", insert: { $0.addTable() })
     static let cube = Object(name: "Cube", insert: { $0.addCube() })
     static let objects = [table, cube]
@@ -51,13 +63,14 @@ struct EditorCatalog {
         }
         let entries = try JSONDecoder().decode([Entry].self, from: Data(contentsOf: index))
         robots =
-            [Self.so101]
+            [Self.so101, Self.g1]
             + entries.map {
                 Robot(name: $0.name, url: index.deletingLastPathComponent().appendingPathComponent($0.file))
             }
         if let suggestedRobot {
-            if suggestedRobot.lastPathComponent == SO101Assets.modelFile {
-                robots[0] = Robot(name: Self.so101.name, url: Self.so101.url, preferredModel: suggestedRobot)
+            if suggestedRobot.lastPathComponent == CatalogRobotAssets.so101.modelPath {
+                robots[0] = Robot(
+                    name: Self.so101.name, url: Self.so101.url, assets: .so101, preferredModel: suggestedRobot)
             }
             // A caller may have edited a model with the same filename as the pinned catalog asset.
             remember(Robot(file: suggestedRobot))

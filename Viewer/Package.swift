@@ -57,6 +57,7 @@ let package = Package(
             name: "SteelViewerEditor",
             dependencies: [
                 "SteelViewer",
+                .product(name: "Solver", package: "steel-metal"),
                 .product(name: "Scene", package: "steel-metal"),
                 .product(name: "Assets", package: "steel-metal"),
             ], resources: [.copy("Resources/Robots")]),

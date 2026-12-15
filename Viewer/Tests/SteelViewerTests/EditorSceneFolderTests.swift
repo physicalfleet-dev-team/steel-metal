@@ -16,6 +16,68 @@ final class EditorSceneFolderTests: XCTestCase {
         return directory
     }
 
+    @MainActor
+    func testSaveStatusFollowsTheAuthoredSceneAndSuccessfulWrites() async throws {
+        let directory = try temporaryDirectory()
+        let folder = directory.appendingPathComponent("My scene")
+        let editor = try SceneEditor()
+        XCTAssertEqual(editor.saveStatus, .untitled)
+        try editor.addObject(EditorCatalog.cube)
+        XCTAssertEqual(editor.saveStatus, .modified)
+        try await editor.saveScene(to: folder)
+        XCTAssertEqual(editor.saveStatus, .saved(folder))
+        try editor.togglePreview()
+        try editor.togglePreview()
+        XCTAssertEqual(editor.saveStatus, .saved(folder))
+        try editor.addObject(EditorCatalog.cube)
+        do {
+            try await editor.saveScene(to: folder)
+            XCTFail("An existing folder must not be overwritten")
+        } catch {
+            XCTAssertEqual(editor.saveStatus, .modified)
+        }
+        try editor.openScene(EditorScene.load(from: folder), from: folder)
+        XCTAssertEqual(editor.saveStatus, .saved(folder))
+        XCTAssertEqual(editor.scene.entities.count, 1)
+        try editor.newScene()
+        XCTAssertEqual(editor.saveStatus, .untitled)
+    }
+
+    @MainActor
+    func testApplyChangesThenPlayKeepsSceneAppliedAndTracksFolderIndependently() async throws {
+        let folder = try temporaryDirectory().appendingPathComponent("Applied cube")
+        let editor = try SceneEditor()
+        try editor.addObject(EditorCatalog.cube)
+        let cube = try XCTUnwrap(editor.scene.entities.first)
+        editor.select(cube.id)
+        let draft = TransformDraft(cube)
+        XCTAssertFalse(draft.differs(from: cube))
+        draft.size[0] = "0.12"
+        XCTAssertTrue(draft.differs(from: cube))
+        try draft.apply(to: cube, in: editor)
+        let applied = try XCTUnwrap(editor.scene.entity(cube.id))
+        XCTAssertEqual(applied.boxSize?.x, 0.12)
+        XCTAssertFalse(draft.differs(from: applied))
+        XCTAssertNil(editor.savedFolder)
+        try editor.togglePreview()
+        try editor.togglePreview()
+        XCTAssertFalse(TransformDraft(try XCTUnwrap(editor.scene.entity(cube.id))).differs(from: applied))
+        try await editor.saveScene(to: folder)
+        editor.select(cube.id)
+        draft.size[0] = "invalid"
+        XCTAssertThrowsError(try draft.apply(to: applied, in: editor))
+        XCTAssertTrue(draft.differs(from: applied))
+        XCTAssertEqual(editor.saveStatus, .saved(folder))
+        draft.size[0] = "0.1200"
+        XCTAssertFalse(draft.differs(from: applied))
+        draft.size[0] = "0.15"
+        try draft.apply(to: applied, in: editor)
+        XCTAssertEqual(editor.saveStatus, .modified)
+        draft.size[0] = "0.12"
+        try draft.apply(to: try XCTUnwrap(editor.scene.entity(cube.id)), in: editor)
+        XCTAssertEqual(editor.saveStatus, .saved(folder))
+    }
+
     func testRelocatedSceneRetainsEditableInstancesAndSharedGeometry() throws {
         let directory = try temporaryDirectory()
         let original = directory.appendingPathComponent("original")
@@ -94,7 +156,7 @@ final class EditorSceneFolderTests: XCTestCase {
         XCTAssertEqual(digest, "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4")
         let source = try String(contentsOf: notices.appendingPathComponent("SOURCE.md"), encoding: .utf8)
         XCTAssertTrue(source.contains("TheRobotStudio"))
-        XCTAssertTrue(source.contains(SO101Assets.revision))
+        XCTAssertTrue(source.contains(CatalogRobotAssets.so101.revision))
         restored.remove(catalogID)
         let localOnly = directory.appendingPathComponent("local")
         try restored.save(to: localOnly)

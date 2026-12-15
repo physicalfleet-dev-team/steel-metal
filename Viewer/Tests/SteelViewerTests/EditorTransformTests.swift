@@ -133,6 +133,45 @@ final class EditorTransformTests: XCTestCase {
         }
     }
 
+    @MainActor
+    func testRotatingSelectedRobotChangesItsOrientationAndSurvivesSave() async throws {
+        let editor = try SceneEditor()
+        let robot = try XCTUnwrap(EditorCatalog().robots.first { $0.name == "Two-link arm" })
+        try editor.addRobot(robot.url)
+        let original = try XCTUnwrap(editor.scene.entities.first)
+        editor.select(original.id)
+        let angles = SIMD3<Double>(17, 90, -28)
+        try editor.rotateSelection(to: angles)
+        let rotated = try XCTUnwrap(editor.scene.entity(original.id))
+        XCTAssertEqual(editor.selectedID, original.id)
+        XCTAssertEqual(rotated.position, original.position)
+        XCTAssertEqual(rotated.rotationDegrees, angles)
+        XCTAssertEqual(rotated.model.joints.map(\.position), original.model.joints.map(\.position))
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        try await editor.saveScene(to: folder)
+        try editor.openScene(EditorScene.load(from: folder), from: folder)
+        XCTAssertEqual(editor.scene.entity(original.id)?.rotationDegrees, angles)
+        XCTAssertEqual(editor.saveStatus, .saved(folder))
+    }
+
+    func testTableRotationUpdatesPlacementSurfaceAndPreservesIndependentObjects() throws {
+        var scene = EditorScene()
+        let table = scene.addTable()
+        let cube = scene.addCube()
+        let original = try XCTUnwrap(scene.entity(cube))
+        XCTAssertTrue(scene.rotate(table, to: SIMD3(0, 0, 90)))
+        // The long side of the tabletop now extends along world Y.
+        XCTAssertTrue(scene.move(cube, to: SIMD3(0, 0.33, EditorScene.tableHeight), on: table))
+        let placed = try XCTUnwrap(scene.entity(cube))
+        XCTAssertTrue(scene.rotate(table, to: SIMD3(90, 0, 90)))
+        XCTAssertEqual(scene.entity(cube)?.position, placed.position)
+        XCTAssertEqual(scene.entity(cube)?.rotationDegrees, original.rotationDegrees)
+        XCTAssertNil(scene.entity(cube)?.support)
+        XCTAssertFalse(scene.move(cube, to: placed.position, on: table))
+        XCTAssertTrue(scene.rotate(cube, to: SIMD3(0, 37, 12)))
+    }
+
     func testBoxDimensionsAndPlacementBetweenLegs() throws {
         var scene = EditorScene()
         let table = scene.addTable()

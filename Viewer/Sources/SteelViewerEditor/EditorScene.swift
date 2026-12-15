@@ -49,7 +49,8 @@ struct EditorScene {
                 return overlapsTable($0, at: point, margin: SIMD2(Self.halfWidth, Self.halfDepth))
             }
             let size = $0.halfFootprint
-            return ($0.position.z > 0 || size.x > Self.halfWidth || size.y > Self.halfDepth)
+            let floorRobot = $0.kind == .robot && $0.fixedBase == false && $0.support == nil
+            return (floorRobot || $0.position.z > 0 || size.x > Self.halfWidth || size.y > Self.halfDepth)
                 && abs($0.position.x - point.x) <= size.x + Self.halfWidth
                 && abs($0.position.y - point.y) <= size.y + Self.halfDepth
         }) {
@@ -87,7 +88,8 @@ struct EditorScene {
     mutating func addRobot(
         _ scene: SceneDescription, name: String? = nil, catalogSource: URL? = nil, report: AssetImportReport? = nil
     ) -> UUID {
-        let id = add(.robot, name: name ?? scene.name, model: scene, start: .zero, spacing: 0.26)
+        let floating = scene.joints.contains { $0.parent == nil && !$0.isLoopClosure && $0.kind == .free }
+        let id = add(.robot, name: name ?? scene.name, model: scene, start: .zero, spacing: 0.26, floorOnly: floating)
         entities[entities.count - 1].catalogSource = catalogSource
         entities[entities.count - 1].importReport = report
         if let root = scene.joints.first(where: { $0.parent == nil && !$0.isLoopClosure }),
@@ -103,7 +105,7 @@ struct EditorScene {
     mutating func add(
         _ kind: SceneEntity.Kind = .object, name: String, model: SceneDescription, start: SIMD3<Double> = .zero,
         spacing: Double = 0.10,
-        halfFootprint: SIMD2<Double> = .zero
+        halfFootprint: SIMD2<Double> = .zero, floorOnly: Bool = false
     ) -> UUID {
         let table = entities.first { $0.kind == .table }
         var point = (table?.position ?? .zero) + start
@@ -111,10 +113,10 @@ struct EditorScene {
         while true {
             let margin = halfFootprint
             let nearby = entities.filter { $0.kind == .table && overlapsTable($0, at: point, margin: margin) }
-            let fits = nearby.first { overlapsTable($0, at: point, margin: -margin) }
-            if fits != nil || nearby.isEmpty {
+            let fits = nearby.first { topHeight($0, at: point, margin: margin) != nil }
+            if (!floorOnly && fits != nil) || nearby.isEmpty {
                 support = fits?.id
-                point.z = fits.map { $0.position.z + Self.tableHeight } ?? 0
+                point.z = fits.flatMap { topHeight($0, at: point, margin: margin) } ?? 0
                 if !entities.contains(where: { $0.kind != .table && simd_distance($0.position, point) < spacing * 0.8 })
                 {
                     break
@@ -148,10 +150,9 @@ struct EditorScene {
         var point = surface
         if let support {
             guard let table = entity(support), table.kind == .table, item.kind != .table,
-                abs(surface.z - table.position.z - Self.tableHeight) < 1e-5,
-                overlapsTable(table, at: surface, margin: -margin)
+                let height = topHeight(table, at: surface, margin: margin), abs(surface.z - height) < 1e-5
             else { return false }
-            point.z = table.position.z + Self.tableHeight
+            point.z = height
         } else {
             guard abs(surface.z) < 1e-5 else { return false }
             guard
@@ -181,12 +182,19 @@ struct EditorScene {
     private func obstructs(_ table: SceneEntity, item: SceneEntity, at point: SIMD3<Double>) -> Bool {
         guard overlapsTable(table, at: point, margin: item.halfFootprint) else { return false }
         guard let half = item.boxHalfBounds else { return true }
-        let local = point - table.position
-        if local.z >= Self.tableHeight - 1e-9 { return false }
-        if local.z + 2 * half.z > Self.tableHeight - SceneDescription.topThickness { return true }
+        // Express the item's world bounds in the table frame for top and leg clearance.
+        let inverse = table.rotation.inverse
+        let local = inverse.act(point + SIMD3(0, 0, half.z) - table.position)
+        let extent =
+            abs(inverse.act(SIMD3(half.x, 0, 0))) + abs(inverse.act(SIMD3(0, half.y, 0)))
+            + abs(inverse.act(SIMD3(0, 0, half.z)))
+        guard abs(local.x) < Self.halfWidth + extent.x, abs(local.y) < Self.halfDepth + extent.y,
+            local.z - extent.z < Self.tableHeight - 1e-9, local.z + extent.z > 0
+        else { return false }
+        if local.z + extent.z > Self.tableHeight - SceneDescription.topThickness { return true }
         return SceneDescription.legCenters.contains {
-            abs(local.x - $0.x) < half.x + SceneDescription.legHalfWidth
-                && abs(local.y - $0.y) < half.y + SceneDescription.legHalfWidth
+            abs(local.x - $0.x) < extent.x + SceneDescription.legHalfWidth
+                && abs(local.y - $0.y) < extent.y + SceneDescription.legHalfWidth
         }
     }
 
@@ -216,16 +224,62 @@ struct EditorScene {
         }
         item.support =
             entities.first {
-                $0.kind == .table && abs(position.z - $0.position.z - Self.tableHeight) < 1e-8
-                    && overlapsTable($0, at: position, margin: -item.halfFootprint)
+                guard $0.kind == .table, let height = topHeight($0, at: position, margin: item.halfFootprint)
+                else { return false }
+                return abs(position.z - height) < 1e-8
             }?.id
         entities[index] = item
         return true
     }
 
+    /// Rotate just the selected instance. Other objects keep their world poses.
+    mutating func rotate(_ id: UUID, to angles: SIMD3<Double>) -> Bool {
+        guard let index = entities.firstIndex(where: { $0.id == id }),
+            angles.x.isFinite, angles.y.isFinite, angles.z.isFinite
+        else { return false }
+        let item = entities[index]
+        if item.kind != .table {
+            return configure(id, position: item.position, rotation: angles, fixed: item.fixedBase, size: item.boxSize)
+        }
+        entities[index].rotationDegrees = angles
+        let table = entities[index]
+        for child in entities.indices where entities[child].support == id {
+            let object = entities[child]
+            if let z = topHeight(table, at: object.position, margin: object.halfFootprint),
+                abs(z - object.position.z) < 1e-8
+            {
+                continue
+            }
+            entities[child].support = nil
+        }
+        return true
+    }
+
+    /// Height of the upward-facing tabletop at a world XY point, if the footprint fits.
+    private func topHeight(_ table: SceneEntity, at point: SIMD3<Double>, margin: SIMD2<Double>) -> Double? {
+        let normal = table.rotation.act(SIMD3(0, 0, 1))
+        guard normal.z > 1e-6 else { return nil }
+        let offset = point - table.position
+        let dz = (Self.tableHeight - normal.x * offset.x - normal.y * offset.y) / normal.z
+        let inverse = table.rotation.inverse
+        let local = inverse.act(SIMD3(offset.x, offset.y, dz))
+        let footprint =
+            abs(inverse.act(SIMD3(margin.x, 0, -normal.x * margin.x / normal.z)))
+            + abs(inverse.act(SIMD3(0, margin.y, -normal.y * margin.y / normal.z)))
+        guard abs(local.x) + footprint.x <= Self.halfWidth, abs(local.y) + footprint.y <= Self.halfDepth,
+            table.position.z + dz >= 0
+        else { return nil }
+        return table.position.z + dz
+    }
+
     private func overlapsTable(_ table: SceneEntity, at point: SIMD3<Double>, margin: SIMD2<Double>) -> Bool {
-        abs(point.x - table.position.x) <= Self.halfWidth + margin.x
-            && abs(point.y - table.position.y) <= Self.halfDepth + margin.y
+        let r = table.rotation
+        let halfZ = Self.tableHeight / 2
+        let center = table.position + r.act(SIMD3(0, 0, halfZ))
+        let extent =
+            abs(r.act(SIMD3(Self.halfWidth, 0, 0))) + abs(r.act(SIMD3(0, Self.halfDepth, 0)))
+            + abs(r.act(SIMD3(0, 0, halfZ)))
+        return abs(point.x - center.x) <= extent.x + margin.x && abs(point.y - center.y) <= extent.y + margin.y
     }
 
     var description: SceneDescription {
