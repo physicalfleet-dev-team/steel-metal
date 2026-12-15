@@ -134,4 +134,76 @@ final class SteelColoredRegressionTests: XCTestCase {
         }
         XCTAssertEqual(traces[0], traces[1])
     }
+
+    func testLooseConvergenceThresholdStopsAfterFirstSweep() throws {
+        let model = restingBox(friction: 0.7, ground: 0.7, gravity: F3(1.5, 0, -9.81))
+        func pose(iterations: Int, epsilon: Float) throws -> [Float] {
+            var options = SteelOptions()
+            options.iterations = iterations
+            options.velocityIterations = 0
+            options.convergenceEpsilon = epsilon
+            let input = try ColoredSceneInput(name: "sweep count", model: model, state: SteelState(model: model),
+                                              options: options, frameDuration: Double(dt), substeps: 1)
+            let (simulation, _) = try solver(input)
+            try advance(simulation, 1)
+            return Array(simulation.bodyPoses(world: 0))
+        }
+        let single = try pose(iterations: 1, epsilon: 0)
+        let full = try pose(iterations: 16, epsilon: 0)
+        let early = try pose(iterations: 16, epsilon: 1)
+        XCTAssertNotEqual(single, full)
+        XCTAssertEqual(early, single)
+    }
+
+    func testConvergenceEpsilonEarlyExitMatchesFullSweeps() throws {
+        let model = restingBox(friction: 0.7, ground: 0.7, gravity: F3(1.5, 0, -9.81))
+        var fullOptions = SteelOptions()
+        fullOptions.frictionAnchorBeta = 0.2
+        fullOptions.contactWarmStart = true
+        fullOptions.iterations = 16
+        fullOptions.velocityIterations = 0
+        fullOptions.convergenceEpsilon = 0
+
+        var earlyOptions = fullOptions
+        earlyOptions.convergenceEpsilon = 1e-5
+
+        let fullInput = try ColoredSceneInput(name: "full sweeps", model: model, state: SteelState(model: model),
+                                              options: fullOptions, frameDuration: Double(dt), substeps: 1)
+        let earlyInput = try ColoredSceneInput(name: "early exit", model: model, state: SteelState(model: model),
+                                               options: earlyOptions, frameDuration: Double(dt), substeps: 1)
+        let (fullSolver, fullScene) = try solver(fullInput)
+        let (earlySolver, earlyScene) = try solver(earlyInput)
+        XCTAssertEqual(fullScene.constants["TRACK_CONVERGENCE"], 0)
+        XCTAssertEqual(earlyScene.constants["TRACK_CONVERGENCE"], 1)
+        fullSolver.detectsContactsEverySubstep = true
+        earlySolver.detectsContactsEverySubstep = true
+        try advance(fullSolver, 120)
+        try advance(earlySolver, 120)
+        XCTAssertLessThan(simd_distance(fullSolver.bodyFrame(0).position, earlySolver.bodyFrame(0).position), 1e-4)
+        XCTAssertTrue(earlySolver.bodyPoses(world: 0).allSatisfy(\.isFinite))
+
+        // Serial Metal and CPU solvers honor the same convergenceEpsilon.
+        let serialFull = try SteelMetalSolver(model: model, options: fullOptions)
+        let serialEarly = try SteelMetalSolver(model: model, options: earlyOptions)
+        let cpuFull = SteelCPUSolver(model: model, options: fullOptions)
+        let cpuEarly = SteelCPUSolver(model: model, options: earlyOptions)
+        var sFull = SteelState(model: model), sEarly = SteelState(model: model)
+        var cFull = SteelState(model: model), cEarly = SteelState(model: model)
+        serialFull.upload(sFull)
+        serialEarly.upload(sEarly)
+        try serialFull.run(steps: 120, dt: dt)
+        try serialEarly.run(steps: 120, dt: dt)
+        serialFull.download(into: &sFull)
+        serialEarly.download(into: &sEarly)
+        for _ in 0..<120 {
+            cpuFull.step(&cFull, dt: dt)
+            cpuEarly.step(&cEarly, dt: dt)
+        }
+        let sFullPos = SIMD3<Float>(sFull.q[0], sFull.q[1], sFull.q[2])
+        let sEarlyPos = SIMD3<Float>(sEarly.q[0], sEarly.q[1], sEarly.q[2])
+        let cFullPos = SIMD3<Float>(cFull.q[0], cFull.q[1], cFull.q[2])
+        let cEarlyPos = SIMD3<Float>(cEarly.q[0], cEarly.q[1], cEarly.q[2])
+        XCTAssertLessThan(simd_distance(sFullPos, sEarlyPos), 1e-4)
+        XCTAssertLessThan(simd_distance(cFullPos, cEarlyPos), 1e-4)
+    }
 }

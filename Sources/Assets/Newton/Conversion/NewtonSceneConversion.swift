@@ -335,6 +335,8 @@ struct NewtonSceneConverter {
         shape.material.contactDimension = condim
         shape.material.torsionalFriction = s.muTorsional ?? 0
         shape.material.rollingFriction = s.muRolling ?? 0
+        shape.material.contactStiffness = s.ke ?? 0
+        shape.material.contactDamping = s.kd ?? 0
         shape.hullRepresentsPrimitive = s.geoType != .mesh && s.geoType != .convexMesh
         shape.gap = s.resolvedGap
         shape.surfaceMargin = s.margin ?? 0
@@ -398,10 +400,7 @@ struct NewtonSceneConverter {
             fallthrough
         default:
             guard let hull else { throw fail(.malformed, loc, "a non-plane shape without a hull") }
-            return .convexHull(
-                ConvexHull(
-                    vertices: hull.vertices, facePlanes: hull.facePlanes,
-                    faceStart: hull.faceStart, faceVertices: hull.faceVertices))
+            return .convexHull(hull)
         }
     }
 

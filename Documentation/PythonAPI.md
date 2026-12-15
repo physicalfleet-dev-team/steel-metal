@@ -9,12 +9,27 @@ Build a model with `sm.Model` and `sm.Link`, use a helper such as `sm.free_box()
 | Buffer | Shape | Contents |
 | --- | --- | --- |
 | `joint_q` | (worlds, coordinates) | Joint positions. A free joint uses position xyz and quaternion xyzw. |
-| `joint_qd` | (worlds, DOFs) | Generalized velocities. A free joint has six DOFs. |
+| `joint_qd` | (worlds, DOFs) | Generalized velocities. A free root stores its body COM velocity xyz (m/s), then angular velocity xyz (rad/s), in world axes. |
 | `body_position`, `body_rotation` | (worlds, links, 4) | World-space link poses in the frames the links were authored in, as Newton's `body_q`, whatever their inertia tensors. Read the first three position elements and all four quaternion elements. |
 | `target_pos`, `target_vel`, `joint_torque` | (worlds, DOFs) | Writable control inputs. Joint targets use DOF layout even when coordinate counts differ. |
 | `body_parent_f` | (worlds, links, 6) | With `observables="body_parent_f"`: the wrench each link receives from its parent through its joint in the last substep, Newton's `body_parent_f`. Force xyz [N], then torque xyz [N·m] about the link's center of mass, in world axes. |
 
 Use `sim.joint_names` and `sim.joint("elbow")` for named views. `sim.set_targets({"elbow": 0.3})` sets a position target for an authored drive. Use `sim.step(joint_torque=array)` to apply generalized efforts directly.
+
+### Floating roots and velocity reference points
+
+For a free pelvis, `joint_q` locates the pelvis frame origin. The first three entries of its `joint_qd` slice give the velocity of the **pelvis body's center of mass (COM)**. The whole robot's COM velocity is a separate mass-weighted average over all bodies.
+
+Use the same convention when calling `sim.set_state`. Let `R` rotate body vectors into world axes, `c` be the local COM offset, and `omega` be angular velocity in world axes.
+
+```python
+v_com = v_origin + np.cross(omega, R @ c)
+v_origin = v_com - np.cross(omega, R @ c)
+```
+
+For an upright pelvis with the COM 0.1 m below its origin, angular velocity (0, 2, 0) rad/s and origin velocity (1, 0, 0) m/s give COM velocity (0.8, 0, 0) m/s. When reading a MuJoCo free joint's raw `qvel`, rotate its body-frame angular velocity into world axes before shifting the linear velocity from the origin to the COM.
+
+In Swift, `SteelCPUSolver.worldBodyStates` reports origin velocity. [`CompiledScene.bodyStates`](../Sources/Solver/Compiler/CompiledScene.swift) takes those states and reports COM velocity. Both positions refer to the body origin.
 
 ## Buffer lifetime
 
@@ -59,4 +74,4 @@ For a hard endpoint tape, request residuals with `gradients, residuals = tape.ba
 
 Requesting the report selects a diagnostic Metal specialization for that backward call. Both forward stepping and ordinary GPU pullbacks omit the residual reductions and report buffer.
 
-The serial tape reports `implicit_endpoint` through `tape.method`. It requires immediate contact response with sleep disabled. The Python package and native library must both use C ABI 8. Rebuild the library when upgrading. Create the tape with `sim.backward_tape()` or set `implicit_regularization` by keyword. The two inputs to the pullback are the pose tangent and velocity seeds. The C entry point is `steel_backward_create` and a single step uses the same endpoint sequence pullback with count 1.
+The serial tape reports `implicit_endpoint` through `tape.method`. It requires immediate contact response with sleep disabled. The Python package and native library must both use C ABI 9. Rebuild the library when upgrading. Create the tape with `sim.backward_tape()` or set `implicit_regularization` by keyword. The two inputs to the pullback are the pose tangent and velocity seeds. The C entry point is `steel_backward_create` and a single step uses the same endpoint sequence pullback with count 1.

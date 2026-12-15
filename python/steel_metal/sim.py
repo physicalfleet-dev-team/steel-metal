@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import ctypes
+from collections import deque
 from dataclasses import dataclass
 from typing import Any, Mapping, Optional, Sequence, Union
 
@@ -319,6 +320,7 @@ class Sim:
                  body_pair_reduction: Optional[bool] = None, body_pair_cell_size: Optional[float] = None,
                  update_mass_matrix_interval: Optional[int] = None,
                  mass_matrix_relative_load: Optional[float] = None,
+                 pinch_blocks: Optional[bool] = None,
                  contact_regularization: Optional[float] = None, observables=()):
         if preset == "newton":
             raise InvalidArgumentError('preset="newton" was removed: the default preset is now Newton SolverSteel\'s '
@@ -427,6 +429,7 @@ class Sim:
             "fuse_joint_velocity_limits": fuse_joint_velocity_limits,
             "update_mass_matrix_interval": update_mass_matrix_interval,
             "body_pair_reduction": body_pair_reduction,
+            "pinch_blocks": pinch_blocks,
         }
         for name, value in int_overrides.items():
             if value is not None:
@@ -448,7 +451,9 @@ class Sim:
         self._handle = handle
         self._native = _NativeSim(handle)
         self.solve_mode = solve_mode
-        self._pending: list = []  # MLX inputs of queued (wait=False) steps
+        # SteelResidentSolver retires the oldest command before a third one can be queued.
+        # Retain one input group per submission, including steps that bind no MLX arrays.
+        self._pending: deque[list] = deque(maxlen=2)
         self.model = model  # what each world contains (the viewer draws its links)
         self.world_parameters = world_parameters
         self.substeps = int(substeps)
@@ -520,7 +525,14 @@ class Sim:
 
     @property
     def joint_qd(self) -> Buffer:
-        """Joint velocities [worlds, dofs_per_world] (output)."""
+        """Joint velocities [worlds, dofs_per_world] (output).
+
+        A floating root stores the linear velocity of the root body's center
+        of mass (COM) in m/s, then angular velocity in rad/s, both in world
+        axes. Its joint_q position tracks the body origin. For body-to-world
+        rotation R and local COM offset c, the origin velocity is
+        ``v_origin = v_com - cross(omega, R @ c)``.
+        """
         return self._buffers["joint_qd"]
 
     @property
@@ -905,7 +917,7 @@ class Sim:
             self._pending.clear()
         else:
             native.check(native.lib.steel_sim_step_async(self._handle, n))
-            self._pending.extend(keep)
+            self._pending.append(keep)
         del keep
 
     def backward_tape(self, *, implicit_regularization=0.0):
@@ -977,6 +989,9 @@ class Sim:
         """Write the state of chosen worlds; rows broadcast to [len(worlds), n].
         numpy values are copied from the host, MLX arrays on the GPU. Rows are
         validated (finite, unit quaternions) before anything is written.
+
+        For floating roots, supply the body origin position in joint_q and
+        the body's COM velocity in joint_qd. See :attr:`joint_qd`.
 
         With ``worlds`` (indices or a bool mask): writes those worlds' joint_q
         and joint_qd (None = zero velocity), clears their solver history and

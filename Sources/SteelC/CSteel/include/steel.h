@@ -79,6 +79,12 @@
  * 0, which factors the mass matrix unloaded, as Newton does). The define stayed
  * at 2 through versions 3 to 6, so 7 is the first value a loader can tell
  * apart from version 2.
+ *
+ * Version 8 (from 7): the backward API uses implicit endpoint pullbacks.
+ *
+ * Version 9 (from 8): steel_sim_desc gained pinch_blocks; steel_sim_step_encoded
+ * was added for device-encoded rollouts on both serial and colored solvers.
+ * Recompile C clients and check steel_abi_version() before initializing any descriptors.
  */
 #ifndef STEEL_H
 #define STEEL_H
@@ -91,7 +97,7 @@ extern "C" {
 #endif
 
 /* See the version history above. */
-#define STEEL_ABI_VERSION 8u
+#define STEEL_ABI_VERSION 9u
 
 typedef int32_t steel_status;
 enum {
@@ -396,7 +402,9 @@ typedef struct steel_sim_desc {
     const float* drive_gain_scale; /* [worlds * dofs_per_world], >= 0: scales target_ke and target_kd */
     steel_friction_law friction_law;
     /* Booleans accept -1 to inherit the preset, 0 or 1 to override it.
-       Float overrides use NaN to inherit the preset. */
+       Float overrides use NaN to inherit the preset.
+       Nesterov momentum is supported in serial+immediate and colored+propagation
+       (or colored+auto), and rejected in serial+propagation. */
     int32_t nesterov;
     int32_t sleeping;
     uint32_t sleep_steps; /* 0 inherits the preset. A positive count overrides its quiet time. */
@@ -422,6 +430,7 @@ typedef struct steel_sim_desc {
     /* Relative diagonal load of the factored mass matrix, H + load * diag(H). NaN inherits the
        preset's 0, which factors H itself, as Newton does. Finite, >= 0. */
     float mass_matrix_relative_load;
+    int32_t pinch_blocks; /* -1 inherits, 0 disables, 1 enables */
 } steel_sim_desc;
 
 /* Defaults: 1 world, dt 1/240, serial solve mode, auto contact response, default options,
@@ -486,6 +495,10 @@ steel_status steel_sim_get_link_info(const steel_sim* sim, uint32_t link, steel_
 
 typedef int32_t steel_buffer_id;
 enum {
+    /* Floating root: JOINT_Q stores the body origin and orientation. JOINT_QD
+       stores that body's COM velocity (m/s) then angular velocity (rad/s),
+       both in world axes. The linear velocity differs from the origin velocity
+       by omega cross the world-space vector from the origin to the COM. */
     STEEL_BUFFER_JOINT_Q = 0,      /* output [worlds, coords_per_world] */
     STEEL_BUFFER_JOINT_QD = 1,     /* output [worlds, dofs_per_world] */
     STEEL_BUFFER_TARGET_POS = 2,   /* input  [worlds, dofs_per_world] drive position target */
@@ -552,6 +565,17 @@ steel_status steel_sim_bind_device_input(
    failures follow the failure policy; outputs show the state the step
    produced, failed worlds included. */
 steel_status steel_sim_step(steel_sim* sim, uint32_t substeps);
+
+/* Encode device-resident controls and observations on the solver's Metal
+   command buffer (supported for both serial and colored solve modes).
+   before runs at every substep, after each interval and only at that boundary.
+   The zero-based index is relative to this call. End each encoder before
+   returning. Do not commit, retain the command, or reenter the sim. Return 0
+   on success; a nonzero result discards the unsubmitted command. Buffer views
+   and context must remain valid until this synchronous call returns. */
+typedef int32_t (*steel_metal_step_encoder)(void* context, void* command_buffer, uint32_t substep);
+steel_status steel_sim_step_encoded(steel_sim* sim, uint32_t substeps, uint32_t interval,
+                                    steel_metal_step_encoder before, steel_metal_step_encoder after, void* context);
 
 /* steel_sim_step without waiting: the step is committed to the GPU and the
    call returns at once (pipelined submission; at most two steps are queued,

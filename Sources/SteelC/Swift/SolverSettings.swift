@@ -44,7 +44,8 @@ extension steel_sim_desc {
         default: throw SteelCError.invalid("unknown contact response \(contact_response)")
         }
         if mode == .colored && response != .propagation {
-            throw SteelCError.invalid("colored solve mode requires the propagation contact response")
+            throw SteelCError.invalid(
+                "colored solve mode requires the propagation contact response ('propagation' or 'auto'); 'immediate' is only available with solve_mode='serial'")
         }
         var options: SteelOptions
         switch options_preset {
@@ -100,6 +101,7 @@ extension steel_sim_desc {
         if let v = try nonNegativeFinite(sleep_linear_speed, name: "sleep_linear_speed") { options.sleepLinearSpeed = v }
         if let v = try nonNegativeFinite(sleep_angular_speed, name: "sleep_angular_speed") { options.sleepAngularSpeed = v }
         options.nesterovMomentum = try flag(nesterov, preset: options.nesterovMomentum, name: "nesterov")
+        options.pinchBlocks = try flag(pinch_blocks, preset: options.pinchBlocks, name: "pinch_blocks")
 
         if let v = try nonNegativeFinite(speculative_contact_gap_max, name: "speculative_contact_gap_max") {
             options.speculativeContactGapMax = v > 0 ? v : nil

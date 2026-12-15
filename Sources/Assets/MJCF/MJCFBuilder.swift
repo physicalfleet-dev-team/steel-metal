@@ -4,6 +4,7 @@
 import Foundation
 import simd
 import Scene
+import Utils
 
 /// One MJCF import: sections, the body tree, geoms, actuators, equalities, exclusions.
 struct MJCFBuilder {
@@ -111,13 +112,22 @@ struct MJCFBuilder {
             }
             if let auto = try a.bool("autolimits") { compiler.autoLimits = auto }
             if a.string("inertiafromgeom") != nil { compiler.inertiaFromGeoms = try a.bool("inertiafromgeom") }
+            if let boundMass = try a.number("boundmass") {
+                guard boundMass >= 0 else { throw a.invalid("boundmass", "must be non-negative") }
+                compiler.boundMass = boundMass
+            }
+            if let boundInertia = try a.number("boundinertia") {
+                guard boundInertia >= 0 else { throw a.invalid("boundinertia", "must be non-negative") }
+                compiler.boundInertia = boundInertia
+            }
             if a.string("coordinate") == "global" {
                 throw AssetImportError.invalidValue(
                     file: file, element: "compiler", attribute: "coordinate", value: "global",
                     reason: "global coordinates were removed from MuJoCo and are not read")
             }
             let known: Set<String> = [
-                "angle", "eulerseq", "meshdir", "assetdir", "autolimits", "inertiafromgeom", "coordinate", "texturedir",
+                "angle", "eulerseq", "meshdir", "assetdir", "autolimits", "inertiafromgeom", "boundmass",
+                "boundinertia", "coordinate", "texturedir",
             ]
             for key in a.unknown(known) { report.ignore("compiler", key, "compiler setting not read") }
         }
@@ -175,9 +185,11 @@ struct MJCFBuilder {
 
     // MARK: body tree
 
+    /// With geometry inertia disabled, return whether this subtree supplies inertia to its parent.
+    @discardableResult
     mutating func addBody(
         _ e: XMLElement, parent: Int?, parentPose: ScenePose, childclass: String?, path: String
-    ) throws {
+    ) throws -> Bool {
         let a = MJCFAttributes(values: e.attributes, path: path, file: file)
         let childclass = a.string("childclass") ?? childclass
         if let cls = a.string("childclass"), !defaults.has(cls) {
@@ -195,27 +207,33 @@ struct MJCFBuilder {
             report.ignore(path, "mocap", "mocap bodies are not supported; simulated as an ordinary body")
         }
 
-        // Geoms first: they give the body's inertia when <inertial> is absent.
+        // Keep shapes even when the compiler excludes them from mass properties.
         var parts: [(mass: Double, com: SIMD3<Double>, inertia: [Double])] = []
         var pendingGeoms: [(XMLElement, String)] = []
         for g in e.children("geom") {
             let gpath = path + "/\(g.label)"
             pendingGeoms.append((g, gpath))
-            if let part = try geomMass(g, childclass: childclass, path: gpath) { parts.append(part) }
+            if compiler.inertiaFromGeoms != false,
+                let part = try geomMass(g, childclass: childclass, path: gpath)
+            {
+                parts.append(part)
+            }
         }
         let body = try bodyMass(e, name: name, geoms: parts, path: path)
         let joints = e.children.filter { $0.name == "joint" || $0.name == "freejoint" }
-        let index = try addJoints(
+        let (index, welded) = try addJoints(
             joints, body: body, parent: parent, local: local, pose: pose, childclass: childclass, path: path)
         bodyOfName[name] = index
         worldPose[index] = pose
         if let parent { parentOf[index] = parent }
         for (g, gpath) in pendingGeoms { try addGeom(g, body: index, childclass: childclass, path: gpath) }
+        var hasWeldedInertia = false
         for child in e.children {
             switch child.name {
             case "body":
-                try addBody(
+                let contributes = try addBody(
                     child, parent: index, parentPose: pose, childclass: childclass, path: path + "/\(child.label)")
+                if contributes { hasWeldedInertia = true }
             case "site":
                 try readEqualitySite(child, body: index, childclass: childclass, path: path + "/\(child.label)")
             case "geom", "joint", "freejoint", "inertial": continue
@@ -223,6 +241,18 @@ struct MJCFBuilder {
                 report.ignore(path + "/\(child.label)", nil, "<\(child.name)> has no counterpart in the simulation")
             }
         }
+
+        guard compiler.inertiaFromGeoms == false else { return false }
+        let minValue = 1e-15  // MuJoCo mjMINVAL
+        let hasInertia = body.mass >= minValue && PrincipalAxes(rowMajor: body.inertia).moments.min() >= minValue
+        if !welded && !hasInertia && !hasWeldedInertia {
+            throw AssetImportError.structure(
+                file: file, element: path,
+                reason:
+                    "inertiafromgeom=false requires positive mass and principal moments on this body or a welded descendant"
+            )
+        }
+        return welded && (hasInertia || hasWeldedInertia)
     }
 
     mutating func readEqualitySite(_ element: XMLElement, body: Int?, childclass: String?, path: String) throws {
@@ -242,6 +272,35 @@ struct MJCFBuilder {
     /// The body's mass properties: `<inertial>`, or the sum of its geoms' (MuJoCo's
     /// `inertiafromgeom`).
     mutating func bodyMass(
+        _ e: XMLElement, name: String,
+        geoms: [(mass: Double, com: SIMD3<Double>, inertia: [Double])], path: String
+    ) throws -> SceneDescription.Body {
+        let rawBody = try rawBodyMass(e, name: name, geoms: geoms, path: path)
+        return applyMassBounds(rawBody)
+    }
+
+    private func applyMassBounds(_ body: SceneDescription.Body) -> SceneDescription.Body {
+        guard compiler.boundMass > 0 || compiler.boundInertia > 0 else { return body }
+        let mass = max(body.mass, compiler.boundMass)
+        var inertia = body.inertia
+        if compiler.boundInertia > 0 {
+            let axes = PrincipalAxes(rowMajor: inertia)
+            let clamped = simd_max(axes.moments, SIMD3(repeating: compiler.boundInertia))
+            if clamped != axes.moments {
+                let r = axes.rotation
+                let scaled = simd_double3x3(columns: (r.columns.0 * clamped.x, r.columns.1 * clamped.y, r.columns.2 * clamped.z))
+                let rebuilt = scaled * r.transpose
+                inertia = [
+                    rebuilt[0][0], rebuilt[1][0], rebuilt[2][0],
+                    rebuilt[0][1], rebuilt[1][1], rebuilt[2][1],
+                    rebuilt[0][2], rebuilt[1][2], rebuilt[2][2],
+                ]
+            }
+        }
+        return SceneDescription.Body(name: body.name, mass: mass, inertia: inertia, centerOfMass: body.centerOfMass)
+    }
+
+    private mutating func rawBodyMass(
         _ e: XMLElement, name: String,
         geoms: [(mass: Double, com: SIMD3<Double>, inertia: [Double])], path: String
     ) throws -> SceneDescription.Body {
@@ -266,7 +325,10 @@ struct MJCFBuilder {
         if compiler.inertiaFromGeoms != true, case .error = options.missingInertia {
             throw AssetImportError.structure(
                 file: file, element: path,
-                reason: "missing <inertial> (set missingInertia = .computeFromGeometry() to auto-compute from geoms)")
+                reason: "missing <inertial> (required by missingInertia = .error)")
+        }
+        if compiler.inertiaFromGeoms == false {
+            return SceneDescription.Body(name: name, mass: 0, principalInertia: .zero)
         }
         let total = AssetGeometry.combine(geoms)
         if total.mass <= 0 {
@@ -284,11 +346,11 @@ struct MJCFBuilder {
     }
 
     /// Joints of one body. None: welded to the parent; one: that joint; several: a chain through
-    /// massless frames, the last moving the body. Returns the body's index.
+    /// massless frames, the last moving the body. Returns the body's index and whether it is welded.
     mutating func addJoints(
         _ joints: [XMLElement], body: SceneDescription.Body, parent: Int?, local: ScenePose,
         pose: ScenePose, childclass: String?, path: String
-    ) throws -> Int {
+    ) throws -> (index: Int, welded: Bool) {
         let isTopLevel = parent == nil
         let firstTop = isTopLevel && firstTopLevel
         if isTopLevel { firstTopLevel = false }
@@ -308,7 +370,7 @@ struct MJCFBuilder {
         if specs.isEmpty {
             let index = append(body)
             scene.joints.append(.fixed("\(body.name)_weld", parent: parent, child: index, parentFrame: local))
-            return index
+            return (index, true)
         }
         if let spec = specs.first, spec.kind == .free {
             let index = append(body)
@@ -316,7 +378,7 @@ struct MJCFBuilder {
             joint.parent = parent  // a nested free joint: the compiler rejects it
             jointOfName[spec.name] = scene.joints.count
             scene.joints.append(joint)
-            return index
+            return (index, false)
         }
         if specs.count > 1 {
             report.convert(
@@ -342,7 +404,7 @@ struct MJCFBuilder {
             parentBody = index
             parentFrameBase = .identity
         }
-        return index
+        return (index, false)
     }
 
     mutating func append(_ body: SceneDescription.Body) -> Int {
